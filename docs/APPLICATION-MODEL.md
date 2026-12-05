@@ -384,6 +384,10 @@ total:
     materialization: virtual
 ```
 
+A computed field that is only a reference path -- `expression:
+course.course_type.name` -- is how a browse shows, sorts and filters a value
+that lives on a related record.
+
 See [Expressions and validation](EXPRESSIONS-AND-VALIDATION.md) for computed
 field modes, aggregates, filtering, and security inheritance.
 

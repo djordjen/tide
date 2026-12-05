@@ -117,9 +117,41 @@ total:
     materialization: stored
 ```
 
-A virtual computed field is not currently sortable or filterable. The shared
+A virtual computed field is not sortable or filterable in general: the shared
 query validator rejects virtual and collection fields consistently for memory
 and SQL adapters rather than loading and filtering an entire table in Python.
+
+One shape is the exception, because it is not a computation at all. A virtual
+computed field whose expression is nothing but a **reference path** names a
+value another row already stores:
+
+```yaml
+course_type_name:
+  type: string
+  computed:
+    expression: course.course_type.name
+    materialization: virtual
+```
+
+Every hop but the last is a reference field and the last is a stored field.
+Such a field is an ordinary column to every surface, and it also:
+
+- **reads through the rows it names.** Each record carries the value, loaded
+  with one batched read per hop for a whole page, never one per row;
+- **sorts, filters, pages and enumerates** like a stored field, in both
+  adapters. SQL resolves it as a correlated subquery through the referenced
+  tables; a keyset page boundary carries the resolved value;
+- **obeys the rows it passes through.** A row the target's read policies
+  refuse, or one its entity marks deleted, reads as empty in the value and
+  in the query alike;
+- **is askable only by a principal who may read the whole path** -- every
+  reference field on it, every entity it crosses, and the field it ends in.
+  Anyone else reads the value as protected, is refused the filter or sort,
+  and is not offered either by the presentation manifest. Filtering on a
+  value is reading it.
+
+It cannot be summarized, and a virtual expression that computes anything
+(`fee * 2`, `first_name + ' ' + last_name`) stays out of queries.
 
 ## Named filters
 
