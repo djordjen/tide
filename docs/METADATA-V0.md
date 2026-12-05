@@ -74,9 +74,12 @@ The v0.1 compiler checks:
 - `soft_delete` declarations: the marker field must exist, be an `integer`
   or a `boolean`, and be `readonly` (`TIDE294`);
 - `stored_as` on `time` fields only (`TIDE295`);
-- a view's named filter: a boolean expression over the view's entity that
-  reads no calculated field a query cannot compute -- one that reads a
-  collection, for instance (`TIDE296`);
+- a named filter, declared on an entity (every browse of it offers it) or on
+  a browse view: a boolean expression over the entity that reads no
+  calculated field a query cannot compute -- one that reads a collection,
+  for instance (`TIDE296`). Filters on a view that is not a browse, or on an
+  entity no browse view lists, are refused (`TIDE258`), and so is a browse
+  filter reusing the name of one its entity declares (`TIDE259`);
 - a row policy or a `lookup_filter` reads no virtual computed field at all:
   both are checked again on the stored row, where nothing is calculated
   (`TIDE297`);
@@ -307,6 +310,8 @@ An action's `transition` block has its own codes, described under
 | `TIDE291` | `max_size` or `accept` on a field that is not a `file` |
 | `TIDE298` | a remote file whose `key`, `size` or `filename` names a field that cannot hold it |
 | `TIDE299` | `remote` on a field that is not a `file`, or a remote file declaring an upload bound, `required`, `column` or `immutable_when` |
+| `TIDE258` | `filters` on a view that is not a browse, or on an entity no browse view lists |
+| `TIDE259` | a browse view's filter named like one its entity already declares |
 
 `TIDE276` is separate and applies to any action: an entity may not name one
 `cancel` or `save`. A view's `actions:` list mixes domain actions with the form

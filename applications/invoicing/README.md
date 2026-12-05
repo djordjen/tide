@@ -151,7 +151,8 @@ For a report-authorized role, **Preview Invoice** builds `sales.invoice` and
 offers it as a controlled download. The renderer never receives a report query
 or database connection.
 The browse search applies incrementally to invoice numbers. The filter selector
-exposes **Draft invoices** and **High-value invoices** from view metadata, and
+exposes **Draft invoices** and **High-value invoices**, which the invoice entity
+declares for every list of invoices, and the browse's own **Needs attention**, and
 the sort selector or eligible column headers toggle secured ascending and
 descending queries. **Clear** restores the default browse query.
 

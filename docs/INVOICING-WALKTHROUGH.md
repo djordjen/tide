@@ -34,9 +34,10 @@ and **Products**.
 The Invoice browser demonstrates shared query behavior:
 
 - incremental search by invoice number;
-- named **Draft invoices** and **High-value invoices** filters, and **Needs
-  attention** -- drafts *or* anything over two thousand, an expression rather
-  than a list of comparisons;
+- named **Draft invoices** and **High-value invoices** filters, declared on
+  the invoice so every list of invoices offers them, and the browse's own
+  **Needs attention** -- drafts *or* anything over two thousand, an
+  expression rather than a list of comparisons;
 - declared sorting and eligible sortable columns;
 - right-aligned numeric totals;
 - seamless cursor-backed scrolling, refresh, clear, edit, report preview, and

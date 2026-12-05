@@ -335,10 +335,22 @@ person who sorts by it.
 
 ## Named filters
 
-A browse view declares the filters a person may pick from, each a label and
-one boolean expression over the view's entity:
+A filter is something a person picks from a list: a label and one boolean
+expression over the entity. Declared on the **entity**, it is offered by every
+browse view of that entity -- what XAF's `[ListViewFilter]` on a class does:
 
 ```yaml
+# models/sales/invoice.yaml
+filters:
+  drafts:
+    label: Draft invoices
+    criteria: "status == 'draft'"
+```
+
+A **browse view** may add filters of its own, offered after the entity's:
+
+```yaml
+# views/sales/invoice-browse.yaml
 filters:
   overdue:
     label: Overdue invoices
@@ -361,6 +373,12 @@ The criteria is the whole expression language: `and`, `or` and `not`,
 comparisons, the [scalar functions](#scalar-functions), a path through
 references, and an aggregate over a collection. It is validated when the
 model compiles, typed against the entity, and must be a boolean.
+
+One name is one filter: a browse may not declare a filter under a name its
+entity already uses (`TIDE259`), because a saved view or a link that names it
+would then mean two things. Filters are declared where a list offers them and
+nowhere else -- on a form, a lookup or an inline editor they are refused, and
+so are an entity's when no browse view lists it (`TIDE258`).
 
 **The filter runs where the rows are read.** The records service adds the
 declared expression to the query beside the caller's own conditions and the
