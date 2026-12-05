@@ -429,6 +429,59 @@ proposes every reference as `on_delete: restrict`, so TIDE refuses to delete
 a row that live rows still point at, where XPO would mark it and leave the
 references standing. Loosen the references you mean to.
 
+## A database another framework owns
+
+A database written by an application framework holds that framework's own
+tables beside the application's, and its bookkeeping columns on every table.
+`--preset` says whose database it is:
+
+```bash
+uv run tide db inspect --database-env --preset xpo --list
+```
+
+`xpo` is DevExpress XAF over XPO. Under it:
+
+- **The framework's own tables are left out**: the XPO type registry
+  (`XPObjectType`, `XPWeakReference`), model differences, security
+  (`PermissionPolicy*`, `SecuritySystem*` -- the users table holds password
+  hashes), the audit trail, stored report and dashboard layouts, and the KPI,
+  workflow and state machine modules. The listing marks each one
+  `left out by the xpo preset`, apart from the tables *you* deselected. It is
+  a default, not a wall: a table named by `--table` is proposed whatever the
+  preset thinks of it, with the references to it intact.
+- **`OptimisticLockField` is not mapped.** It is XPO's lock counter; proposed
+  as an ordinary integer it is a junk column on every form and one a person
+  could edit. It is a nullable column, so leaving it unmapped keeps
+  `validate_schema()` satisfied. TIDE therefore neither checks nor advances
+  it: where the XPO application has optimistic locking switched on for a
+  class, it will not notice a row TIDE changed underneath an object it has
+  loaded. That is a matter for the day writes are enabled beside a running
+  XPO application, and no concern while TIDE only reads.
+- **A foreign key into `XPObjectType` is not mapped.** It is the class
+  discriminator of an inherited class. A text column that merely shares the
+  name `ObjectType` is the application's own and stays.
+
+Unmapped bookkeeping is reported once per kind rather than once per table:
+
+```text
+Not mapped -- OptimisticLockField on 42 table(s): the owning framework's lock counter; not mapped under the xpo preset
+```
+
+The framework's *business* base classes -- `Event`, `Resource`, `FileData`,
+`Analysis` -- are not on the preset's list, because those names are ordinary
+words another application may own. Leave them out with `--exclude` if they
+are noise in yours. `GCRecord` needs no preset; it is recognised by shape in
+any schema, as described above.
+
+Without `--preset`, nothing is ever left out because of what it is called.
+
+## Field names an expression can spell
+
+A column named `From`, `Class` or `In` would become a field no expression can
+name, because those words are syntax. The inspector proposes `from_`,
+`class_`, `in_` -- bound to the original column, and labelled `From` on every
+surface, since a label is derived from the name without the underscore.
+
 ## Vendor types
 
 Two SQL Server spellings are mapped rather than treated as foreign:
