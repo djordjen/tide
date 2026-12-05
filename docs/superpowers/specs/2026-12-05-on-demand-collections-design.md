@@ -1,7 +1,8 @@
 # On-demand collections: a record holds what it owns, and points at the rest
 
 Status: **approved 2026-12-05** -- Djordje took the recommendation on each
-of **D1-D5** below. Built in the three phases under "Order of the build".
+of **D1-D6** below (D6 was added after phase 1's batching landed). Built in
+the three phases under "Order of the build".
 
 ## The gap
 
@@ -53,12 +54,15 @@ which is what read-only means anyway.
   loaded as today, because they are part of the value being shown or
   changed.
 - **A list** (browse page, lookup, export, distinct values, summaries):
-  loaded only when something evaluated *on each listed row* reads them --
-  a virtual computed field, an appearance rule, an action's `enabled_when`,
-  an `immutable_when` (it decides `writable_fields`), or a row policy. The
-  compiler already records what each expression reads; the service derives,
-  per entity, the owned collections a per-row rule needs. Nothing reads
-  `lines` on an invoice page today, so an invoice page stops loading lines.
+  loaded as today. **D6** -- list rows keep their owned collections. The
+  first draft loaded them on a list only when a per-row rule read them, but
+  list rows on REST and MCP carry `lines` today, so leaving them out is a
+  wire break the half that was meant to change no contract cannot make --
+  and once batched, an owned collection on a page costs one statement per
+  nesting level and is bounded by its nature. Measured on Training Planner
+  (read-only, the same proposal before and after batching): a 25-row
+  `Course` page went from 229 statements to 20, `Participant` 114 to 14,
+  `Country` 545 to 15, with identical contents.
 - **Batched**: one statement per collection per page
   (`inverse IN (<page identities>)`), level by level for nested owned
   collections, instead of one statement per row. The 1,000-item cap stays:
@@ -149,8 +153,8 @@ database, or not at all.
 
 ## Order of the build
 
-1. **Owned: loaded when needed, in batches.** No contract change; the
-   statement counts fall here.
+1. **Owned: loaded in batches.** No contract change; the statement counts
+   fall here. Built (`f1d1678`).
 2. **Associated as related lists.** The wire change, the edge, the manifest
    and all four surfaces.
 3. **Database-answered aggregates and the refusals.** Calculated fields over
