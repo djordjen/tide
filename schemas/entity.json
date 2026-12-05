@@ -1030,6 +1030,21 @@
       "title": "SelectionSource",
       "type": "object"
     },
+    "SoftDeleteSource": {
+      "additionalProperties": false,
+      "description": "The column that marks a row deleted instead of removing it.\n\nThe field's type decides the semantics: an integer is live while null\nand takes a random positive value on delete (XPO's `GCRecord`); a\nboolean is live while null or false and becomes true.",
+      "properties": {
+        "field": {
+          "title": "Field",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "SoftDeleteSource",
+      "type": "object"
+    },
     "TransitionSource": {
       "additionalProperties": false,
       "description": "The one place an action's effect on a state field is declared.\n\n`from`/`to` name states of a `choice` field the workflow owns, and the\ncompiler derives the action's state guard from `from`. `locks_record`\nsays that arriving at `to` freezes the ordinarily writable fields, which\nis what four copies of `immutable_when: \"status != 'draft'\"` used to say\nby hand. `stamp` names the fields the handler records the transition in;\nthe compiler checks them rather than writing them, so the handler stays\nthe only thing that mutates a record.",
@@ -1242,6 +1257,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/EntityStorageSource"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "soft_delete": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SoftDeleteSource"
         },
         {
           "type": "null"

@@ -109,20 +109,50 @@ class SecurityEngine:
         operation: str,
         record: Mapping[str, Any],
         context: RequestContext,
+        *,
+        include_soft_delete: bool = True,
     ) -> bool:
         parameters = self.policy_parameters(context)
         return all(
             bool(evaluate_expression(criteria, record, parameters=parameters))
-            for criteria in self.row_criteria(entity, operation)
+            for criteria in self.row_criteria(
+                entity, operation, include_soft_delete=include_soft_delete
+            )
         )
 
-    def row_criteria(self, entity: str, operation: str) -> tuple[str, ...]:
+    def row_criteria(
+        self,
+        entity: str,
+        operation: str,
+        *,
+        include_soft_delete: bool = True,
+    ) -> tuple[str, ...]:
+        """The criteria a row must meet for ``operation``.
+
+        A declared soft-delete marker arrives here as a policy the compiler
+        derived, so every caller excludes deleted rows without knowing the
+        feature exists. ``include_soft_delete=False`` is for the one reader
+        that must still see them: naming what a stored reference points at.
+        """
+
         matching = [
             policy
             for policy in self.model.row_policies
-            if policy["entity"] == entity and operation in policy["operations"]
+            if policy["entity"] == entity
+            and operation in policy["operations"]
+            and (include_soft_delete or policy.get("derived") != "soft_delete")
         ]
         return tuple(str(policy["criteria"]) for policy in matching)
+
+    def soft_delete_criteria(self, entity: str) -> tuple[str, ...]:
+        """What "this row is live" means for ``entity``; empty if undeclared."""
+
+        return tuple(
+            str(policy["criteria"])
+            for policy in self.model.row_policies
+            if policy["entity"] == entity
+            and policy.get("derived") == "soft_delete"
+        )
 
     def require_row(
         self,

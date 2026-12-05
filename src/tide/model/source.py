@@ -464,12 +464,32 @@ class EntityStorageSource(SourceModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
 
+SOFT_DELETE_MARKER_TYPES = frozenset({"integer", "boolean"})
+"""Field types a soft-delete marker may have.
+
+`datetime` is deliberately absent until aware-datetime normalization
+settles what "now" stores.
+"""
+
+
+class SoftDeleteSource(SourceModel):
+    """The column that marks a row deleted instead of removing it.
+
+    The field's type decides the semantics: an integer is live while null
+    and takes a random positive value on delete (XPO's `GCRecord`); a
+    boolean is live while null or false and becomes true.
+    """
+
+    field: str
+
+
 class EntitySource(SourceModel):
     entity: str
     label: str | None = None
     record_label: str | None = None
     display: str | None = None
     storage: EntityStorageSource | None = None
+    soft_delete: SoftDeleteSource | None = None
     search_fields: tuple[str, ...] = ()
     expose: EntityExposureSource = Field(default_factory=EntityExposureSource)
     permissions: EntityPermissionsSource = Field(default_factory=EntityPermissionsSource)

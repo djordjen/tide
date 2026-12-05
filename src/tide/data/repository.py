@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import AbstractContextManager
+import secrets
 from dataclasses import dataclass, field
 from functools import wraps
 from types import MappingProxyType
@@ -140,6 +141,48 @@ class DeleteReference:
     source_primary_key: str
     target_entity: str
     on_delete: str
+
+
+@dataclass(frozen=True, slots=True)
+class SoftDeleteMarker:
+    """How one entity marks a row deleted instead of removing it.
+
+    An integer marker is live while null and takes a random positive value
+    on delete -- random because the owning application's unique indexes
+    include the marker, so two deleted rows sharing a code must not share
+    one. A boolean marker is live while null or false.
+    """
+
+    field: str
+    kind: str
+
+    def is_live(self, record: Mapping[str, Any]) -> bool:
+        value = record.get(self.field)
+        if self.kind == "boolean":
+            return value is None or value is False
+        return value is None
+
+    def deleted_value(self) -> Any:
+        if self.kind == "boolean":
+            return True
+        return secrets.randbelow(2**31 - 2) + 1
+
+
+NO_SOFT_DELETES: Mapping[str, SoftDeleteMarker] = MappingProxyType({})
+
+
+def soft_delete_marker(entity: Any) -> SoftDeleteMarker | None:
+    """The marker a compiled entity declares, or None.
+
+    Takes the normalized entity untyped: this module sits below the
+    compiler's types and only reads the two facts the declaration carries.
+    """
+
+    declared = entity.metadata.get("soft_delete")
+    if not declared:
+        return None
+    field = entity.field(str(declared["field"]))
+    return SoftDeleteMarker(field=field.name, kind=str(field.metadata["type"]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,6 +546,7 @@ class Repository(Protocol):
         value: Any,
         *,
         exclude_identity: Any,
+        live: SoftDeleteMarker | None = None,
     ) -> bool: ...
 
     def peek_next_identity(self, entity: str) -> int: ...
@@ -540,4 +584,5 @@ class Repository(Protocol):
         references: tuple[DeleteReference, ...] = (),
         collections: tuple[DeleteCollection, ...] = (),
         on_deleted: OnDeleted | None = None,
+        soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
     ) -> tuple[DeletedRecord, ...]: ...

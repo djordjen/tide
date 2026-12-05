@@ -31,6 +31,7 @@ from sqlalchemy import (
     create_engine,
     delete,
     event,
+    false,
     func,
     inspect,
     insert,
@@ -54,6 +55,9 @@ from tide.data.repository import (
     DeleteReference,
     DeletedRecord,
     NO_PARAMETERS,
+    NO_SOFT_DELETES,
+    SoftDeleteMarker,
+    soft_delete_marker,
     FilterCondition,
     QuerySpec,
     RelationshipLoadPlan,
@@ -772,6 +776,7 @@ class SQLAlchemyRepository:
         value: Any,
         *,
         exclude_identity: Any,
+        live: SoftDeleteMarker | None = None,
     ) -> bool:
         """Ask the index whether another row already holds ``value``.
 
@@ -786,6 +791,10 @@ class SQLAlchemyRepository:
         statement = select(table.c[primary_key]).where(table.c[field] == value)
         if exclude_identity is not None:
             statement = statement.where(table.c[primary_key] != exclude_identity)
+        if live is not None:
+            # A deleted row holds no claim on its value, matching the
+            # indexes an owning application builds over the marker.
+            statement = statement.where(_live_predicate(table, live))
         with self._reading() as connection:
             return connection.execute(statement.limit(1)).first() is not None
 
@@ -947,6 +956,7 @@ class SQLAlchemyRepository:
         references: tuple[DeleteReference, ...] = (),
         collections: tuple[DeleteCollection, ...] = (),
         on_deleted: OnDeleted | None = None,
+        soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
     ) -> tuple[DeletedRecord, ...]:
         del collections
         removed: list[DeletedRecord] = []
@@ -1007,6 +1017,7 @@ class SQLAlchemyRepository:
                     removed=removed,
                     root_criteria=root_criteria,
                     expected_version=expected_version,
+                    soft_delete=soft_delete,
                 )
                 if on_deleted is not None:
                     # Before the commit, so whatever it writes goes with the
@@ -1032,6 +1043,7 @@ class SQLAlchemyRepository:
         removed: list[DeletedRecord],
         root_criteria: ColumnElement[bool] | None = None,
         expected_version: int | None = None,
+        soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
     ) -> None:
         key = entity, identity
         if key in visited:
@@ -1041,10 +1053,16 @@ class SQLAlchemyRepository:
             if reference.target_entity != entity:
                 continue
             source = self.table(reference.source_entity)
+            referencing = source.c[reference.source_field] == identity
+            source_marker = soft_delete.get(reference.source_entity)
+            if source_marker is not None:
+                # A referencer that is itself deleted neither restricts nor
+                # cascades: it is already gone.
+                referencing = referencing & _live_predicate(source, source_marker)
             related = tuple(
                 connection.execute(
                     select(source.c[reference.source_primary_key]).where(
-                        source.c[reference.source_field] == identity
+                        referencing
                     )
                 ).scalars()
             )
@@ -1056,7 +1074,7 @@ class SQLAlchemyRepository:
             if reference.on_delete == "set_null":
                 connection.execute(
                     update(source)
-                    .where(source.c[reference.source_field] == identity)
+                    .where(referencing)
                     .values({reference.source_field: None})
                 )
                 continue
@@ -1068,6 +1086,7 @@ class SQLAlchemyRepository:
                     references=references,
                     visited=visited,
                     removed=removed,
+                    soft_delete=soft_delete,
                 )
 
         normalized = self.model.entity(entity)
@@ -1080,7 +1099,19 @@ class SQLAlchemyRepository:
         )
         # Read the row before it goes, so the caller can audit what was lost.
         doomed = connection.execute(select(table).where(criteria)).mappings().first()
-        result = connection.execute(delete(table).where(criteria))
+        marker = soft_delete.get(entity)
+        if marker is None:
+            result = connection.execute(delete(table).where(criteria))
+        else:
+            # The row stays: the marker is what the owning application
+            # reads as "deleted", and the token moves as it would on a save.
+            marked: dict[str, Any] = {marker.field: marker.deleted_value()}
+            token = _version_field(normalized)
+            if token:
+                marked[token] = func.coalesce(table.c[token], 0) + 1
+            result = connection.execute(
+                update(table).where(criteria).values(marked)
+            )
         if result.rowcount == 1:
             removed.append(
                 DeletedRecord(
@@ -1466,28 +1497,42 @@ def _build_tables(
             raise ValueError(f"multiple entities map to {_qualified_name(schema, table_name)}")
         physical_names.add(physical_name)
 
+        marker = soft_delete_marker(entity)
         columns = [
             _build_column(
                 model,
                 field,
-                filtered_unique=_requires_filtered_unique(field, dialect_name),
+                filtered_unique=_requires_filtered_unique(field, dialect_name)
+                or _is_live_unique(field, marker),
             )
             for field in entity.fields.values()
             if _is_persisted(field)
         ]
         table = Table(table_name, metadata, *columns, schema=schema)
         for field in entity.fields.values():
-            if not _is_persisted(field) or not _requires_filtered_unique(
-                field, dialect_name
-            ):
+            if not _is_persisted(field):
                 continue
             column = table.c[field.name]
-            Index(
-                _filtered_unique_index_name(table_name, column.name),
-                column,
-                unique=True,
-                mssql_where=column.is_not(None),
-            )
+            not_null = _requires_filtered_unique(field, dialect_name)
+            if marker is not None and _is_live_unique(field, marker):
+                # A deleted row holds no claim on its value, so the index
+                # covers live rows only -- what an owning application gets
+                # by putting the marker in its own unique indexes.
+                live = _live_predicate(table, marker)
+                Index(
+                    f"ux_{table_name}_{column.name}_live"[:128],
+                    column,
+                    unique=True,
+                    sqlite_where=live,
+                    mssql_where=(column.is_not(None) & live) if not_null else live,
+                )
+            elif not_null:
+                Index(
+                    _filtered_unique_index_name(table_name, column.name),
+                    column,
+                    unique=True,
+                    mssql_where=column.is_not(None),
+                )
         tables[entity_name] = table
     return tables
 
@@ -1530,6 +1575,14 @@ def _requires_filtered_unique(field: NormalizedField, dialect_name: str) -> bool
         dialect_name == "mssql"
         and field.metadata.get("unique")
         and not field.metadata.get("required")
+        and not field.metadata.get("primary_key")
+    )
+
+
+def _is_live_unique(field: NormalizedField, marker: SoftDeleteMarker | None) -> bool:
+    return bool(
+        marker is not None
+        and field.metadata.get("unique")
         and not field.metadata.get("primary_key")
     )
 
@@ -1677,6 +1730,15 @@ def _plan_relationship_criteria(
     if plan is None:
         return {}
     return dict(plan.entity_criteria)
+
+
+def _live_predicate(table: Table, marker: SoftDeleteMarker) -> ColumnElement[bool]:
+    """The SQL spelling of `SoftDeleteMarker.is_live`."""
+
+    column = table.c[marker.field]
+    if marker.kind == "boolean":
+        return or_(column.is_(None), column == false())
+    return column.is_(None)
 
 
 def _model_read_criteria(

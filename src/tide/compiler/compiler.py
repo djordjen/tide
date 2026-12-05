@@ -35,6 +35,7 @@ from tide.model.source import (
     FRAMEWORK_PERMISSIONS,
     MAX_FILE_SIZE_BYTES,
     RESERVED_ACTION_NAMES,
+    SOFT_DELETE_MARKER_TYPES,
     SUMMARIZABLE_FIELD_TYPES,
     ActionSource,
     EntitySource,
@@ -197,6 +198,21 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
         report_documents,
         diagnostics,
     )
+    # One derivation for every reader: a declared marker becomes a row
+    # policy, so whatever consults row policies -- the security engine, the
+    # SQL adapter's relationship criteria -- already excludes deleted rows.
+    for entity_name in sorted(entities):
+        criteria = _soft_delete_criteria(entities[entity_name])
+        if criteria is not None:
+            row_policies.append(
+                {
+                    "id": f"tide.soft_delete.{entity_name}",
+                    "entity": entity_name,
+                    "operations": ["list", "read", "update", "delete"],
+                    "criteria": criteria,
+                    "derived": "soft_delete",
+                }
+            )
 
     if any(diagnostic.severity is Severity.ERROR for diagnostic in diagnostics):
         raise CompilationFailed(diagnostics)
@@ -1253,6 +1269,32 @@ def _validate_entities(
                         diagnostics,
                         expected_type="boolean",
                     )
+
+        if entity.soft_delete is not None:
+            marker = entity.fields.get(entity.soft_delete.field)
+            problem: str | None = None
+            if marker is None:
+                problem = f"unknown soft-delete field {entity.soft_delete.field!r}"
+            elif marker.type not in SOFT_DELETE_MARKER_TYPES:
+                problem = (
+                    f"soft-delete field {entity.soft_delete.field!r} must be an "
+                    "integer or a boolean"
+                )
+            elif not marker.readonly:
+                # The marker is the framework's to write: a form that could
+                # edit it would be a second, unaudited delete button.
+                problem = (
+                    f"soft-delete field {entity.soft_delete.field!r} must be "
+                    "readonly"
+                )
+            if problem is not None:
+                _add(
+                    diagnostics,
+                    "TIDE294",
+                    problem,
+                    document,
+                    ("soft_delete", "field"),
+                )
 
         declared_rules: set[str] = set()
         for index, rule in enumerate(entity.appearance):
@@ -3380,6 +3422,20 @@ def _validate_handler_reference(
             document,
             path,
         )
+
+
+def _soft_delete_criteria(entity: EntitySource) -> str | None:
+    """What "this row is live" means for a declared marker, or None."""
+
+    if entity.soft_delete is None:
+        return None
+    marker = entity.fields.get(entity.soft_delete.field)
+    if marker is None or marker.type not in SOFT_DELETE_MARKER_TYPES:
+        return None
+    name = entity.soft_delete.field
+    if marker.type == "boolean":
+        return f"{name} == null or {name} == false"
+    return f"{name} == null"
 
 
 def _add(

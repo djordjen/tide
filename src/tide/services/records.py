@@ -35,8 +35,10 @@ from tide.data.repository import (
     RelationshipLoadPlan,
     Repository,
     RowPolicyMismatch,
+    SoftDeleteMarker,
     SummaryRequest,
     WriteIntegrityError,
+    soft_delete_marker,
     SortField,
 )
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
@@ -379,6 +381,7 @@ class RecordsService:
             context,
             operations=("delete",),
         )
+        markers = _soft_delete_markers(self.model)
         try:
             removed = self.repository.delete(
                 entity_name,
@@ -398,6 +401,7 @@ class RecordsService:
                     context,
                     connection=connection,
                 ),
+                soft_delete=markers,
             )
         except RowPolicyMismatch as error:
             raise AuthorizationError(
@@ -411,6 +415,9 @@ class RecordsService:
         # its documents wait out the grace like any other released file.
         if self.attachments is not None:
             for gone in (*removed, DeletedRecord(entity_name, identity, original)):
+                if gone.entity in markers:
+                    # The row is still there and still points at its files.
+                    continue
                 if file_fields(self.model.entity(gone.entity)):
                     self.attachments.release_record(gone.entity, str(gone.identity))
 
@@ -763,17 +770,37 @@ class RecordsService:
                 ),
             )
         except RowPolicyMismatch as error:
+            self._raise_if_soft_deleted(entity_name, identity)
             raise AuthorizationError(
                 f"{context.principal.identifier!r} may not access this {entity_name} record"
             ) from error
         for operation in operations:
-            self.security.require_row(
-                entity_name,
-                operation,
-                self._policy_values(entity_name, values, operation, context),
-                context,
-            )
+            try:
+                self.security.require_row(
+                    entity_name,
+                    operation,
+                    self._policy_values(entity_name, values, operation, context),
+                    context,
+                )
+            except AuthorizationError:
+                self._raise_if_soft_deleted(entity_name, identity)
+                raise
         return values
+
+    def _raise_if_soft_deleted(self, entity_name: str, identity: Any) -> None:
+        """Answer "gone" for a deleted row a policy just refused.
+
+        The derived soft-delete policy hides the row like any other policy
+        would, but "forbidden" would tell the caller the row exists. Only
+        the refusal path pays for the second read.
+        """
+
+        criteria = self.security.soft_delete_criteria(entity_name)
+        if not criteria:
+            return
+        stored = self.repository.get(entity_name, identity)
+        if not all(bool(evaluate_expression(criterion, stored)) for criterion in criteria):
+            raise NotFoundError(f"{entity_name} {identity!r} was not found")
 
     def query(
         self,
@@ -1113,10 +1140,16 @@ class RecordsService:
             if not identities:
                 continue
             target = self.model.entity(target_name)
+            # A reference to a deleted row still names it: the owning
+            # application retrieves deleted objects when they are referenced
+            # directly, and history must say what it pointed at. The real
+            # read policies still decide.
             rows = self.repository.get_many(
                 target_name,
                 list(identities),
-                row_criteria=self.security.row_criteria(target_name, "read"),
+                row_criteria=self.security.row_criteria(
+                    target_name, "read", include_soft_delete=False
+                ),
                 criteria_parameters=self.security.policy_parameters(context),
             )
             for identity, values in rows.items():
@@ -1125,6 +1158,7 @@ class RecordsService:
                     "read",
                     values,
                     context,
+                    include_soft_delete=False,
                 ):
                     # The adapter's criteria and this predicate disagreeing
                     # is worth knowing about, but the safe reading is the
@@ -1799,8 +1833,9 @@ class RecordsService:
             metadata = field.metadata
             if metadata["type"] == "reference" and field.target_entity:
                 declared = metadata.get("lookup_filter")
+                live = self.security.soft_delete_criteria(field.target_entity)
                 value = values.get(field_name)
-                if not declared or value is None:
+                if not (declared or live) or value is None:
                     continue
                 if original.get(field_name) == value:
                     continue
@@ -1811,7 +1846,22 @@ class RecordsService:
                     target_row = self.repository.get(field.target_entity, value)
                 except NotFoundError:
                     continue
-                if not evaluate_expression(str(declared), target_row):
+                if not all(
+                    bool(evaluate_expression(criterion, target_row))
+                    for criterion in live
+                ):
+                    # The same rule as the lookup filter: a deleted row may
+                    # not be newly chosen, while a stored reference to one
+                    # that arrives unchanged is history and is left alone.
+                    issues.append(
+                        ValidationIssue(
+                            "deleted_reference",
+                            f"{field_name} references a deleted record",
+                            (field_name,),
+                        )
+                    )
+                    continue
+                if declared and not evaluate_expression(str(declared), target_row):
                     issues.append(
                         ValidationIssue(
                             "lookup_filter",
@@ -1935,6 +1985,7 @@ class RecordsService:
                 field_name,
                 values[field_name],
                 exclude_identity=identity,
+                live=_soft_delete_markers(self.model).get(entity.name),
             ):
                 issues.append(
                     ValidationIssue(
@@ -2409,6 +2460,17 @@ def _delete_references(model: ApplicationModel) -> tuple[DeleteReference, ...]:
         for field in entity.fields.values()
         if field.metadata["type"] == "reference" and field.target_entity is not None
     )
+
+
+def _soft_delete_markers(model: ApplicationModel) -> dict[str, SoftDeleteMarker]:
+    """Each soft-deleting entity's marker, as the repository needs it."""
+
+    markers: dict[str, SoftDeleteMarker] = {}
+    for entity in model.entities.values():
+        marker = soft_delete_marker(entity)
+        if marker is not None:
+            markers[entity.name] = marker
+    return markers
 
 
 def _delete_collections(model: ApplicationModel) -> tuple[DeleteCollection, ...]:

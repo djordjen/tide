@@ -67,13 +67,19 @@ class _RacingRepository(SQLAlchemyRepository):
     blind = False
 
     def unique_conflict(
-        self, entity: str, field: str, value: Any, *, exclude_identity: Any
+        self,
+        entity: str,
+        field: str,
+        value: Any,
+        *,
+        exclude_identity: Any,
+        live: Any = None,
     ) -> bool:
         if self.blind:
             self.blind = False
             return False
         return super().unique_conflict(
-            entity, field, value, exclude_identity=exclude_identity
+            entity, field, value, exclude_identity=exclude_identity, live=live
         )
 
 

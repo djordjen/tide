@@ -16,11 +16,13 @@ from tide.data.repository import (
     DuplicateIdentityError,
     FilterCondition,
     NO_PARAMETERS,
+    NO_SOFT_DELETES,
     OnDeleted,
     OnWritten,
     QuerySpec,
     RelationshipLoadPlan,
     RowPolicyMismatch,
+    SoftDeleteMarker,
     SortField,
     SummaryRequest,
     UnitOfWorkBypassed,
@@ -367,6 +369,7 @@ class InMemoryRepository:
         value: Any,
         *,
         exclude_identity: Any,
+        live: SoftDeleteMarker | None = None,
     ) -> bool:
         """Report whether another record already holds ``value``.
 
@@ -377,7 +380,11 @@ class InMemoryRepository:
 
         with self._lock:
             return any(
-                identity != exclude_identity and record.get(field) == value
+                identity != exclude_identity
+                and record.get(field) == value
+                # A deleted row holds no claim on its value, matching the
+                # indexes an owning application builds over the marker.
+                and (live is None or live.is_live(record))
                 for identity, record in self._records.get(entity, {}).items()
             )
 
@@ -488,6 +495,7 @@ class InMemoryRepository:
         references: tuple[DeleteReference, ...] = (),
         collections: tuple[DeleteCollection, ...] = (),
         on_deleted: OnDeleted | None = None,
+        soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
     ) -> tuple[DeletedRecord, ...]:
         with self._lock:
             current = next(
@@ -509,16 +517,23 @@ class InMemoryRepository:
             if version_field and expected_version != actual_version:
                 raise ConcurrencyError(expected_version, actual_version)
 
-            removed = self._removed_records(entity, identity, current, collections)
+            removed = self._removed_records(
+                entity, identity, current, collections, soft_delete
+            )
             snapshot = deepcopy(self._records)
             try:
                 self._delete_entity(
                     entity,
                     identity,
+                    primary_key=primary_key,
                     references=references,
                     collections=collections,
                     visited=set(),
+                    soft_delete=soft_delete,
                 )
+                if entity in soft_delete and version_field:
+                    # A soft delete is a save: the token moves with it.
+                    current[version_field] = (actual_version or 0) + 1
                 if on_deleted is not None:
                     on_deleted(None, removed)
             except Exception:
@@ -531,9 +546,11 @@ class InMemoryRepository:
         entity: str,
         identity: Any,
         *,
+        primary_key: str,
         references: tuple[DeleteReference, ...],
         collections: tuple[DeleteCollection, ...],
         visited: set[tuple[str, Any]],
+        soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
     ) -> None:
         key = entity, identity
         if key in visited:
@@ -542,6 +559,7 @@ class InMemoryRepository:
         for reference in references:
             if reference.target_entity != entity:
                 continue
+            source_marker = soft_delete.get(reference.source_entity)
             related = [
                 record
                 for record in self._entity_records(
@@ -549,6 +567,9 @@ class InMemoryRepository:
                     collections,
                 )
                 if record.get(reference.source_field) == identity
+                # A referencer that is itself deleted neither restricts
+                # nor cascades: it is already gone.
+                and (source_marker is None or source_marker.is_live(record))
             ]
             if not related:
                 continue
@@ -563,11 +584,19 @@ class InMemoryRepository:
                 self._delete_entity(
                     reference.source_entity,
                     record[reference.source_primary_key],
+                    primary_key=reference.source_primary_key,
                     references=references,
                     collections=collections,
                     visited=visited,
+                    soft_delete=soft_delete,
                 )
-        self._remove_entity(entity, identity, collections)
+        marker = soft_delete.get(entity)
+        if marker is None:
+            self._remove_entity(entity, identity, collections)
+            return
+        for record in self._entity_records(entity, collections):
+            if record.get(primary_key) == identity:
+                record[marker.field] = marker.deleted_value()
 
     def _entity_records(
         self,
@@ -599,6 +628,7 @@ class InMemoryRepository:
         identity: Any,
         record: Mapping[str, Any],
         collections: tuple[DeleteCollection, ...],
+        soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
     ) -> tuple[DeletedRecord, ...]:
         """Report a record and every embedded child that dies with it.
 
@@ -615,8 +645,12 @@ class InMemoryRepository:
             children = record.get(collection.parent_field)
             if not isinstance(children, list):
                 continue
+            child_marker = soft_delete.get(collection.child_entity)
             for child in children:
                 if not isinstance(child, Mapping):
+                    continue
+                if child_marker is not None and not child_marker.is_live(child):
+                    # Deleted before this delete began: not this delete's.
                     continue
                 removed.extend(
                     self._removed_records(
@@ -624,6 +658,7 @@ class InMemoryRepository:
                         child.get(collection.child_primary_key),
                         child,
                         collections,
+                        soft_delete,
                     )
                 )
         removed.append(
