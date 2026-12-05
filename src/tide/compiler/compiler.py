@@ -1423,7 +1423,8 @@ def _validate_entities(
             for property_name in ("enabled_when", "visible_when"):
                 expression = getattr(action, property_name)
                 if expression:
-                    _validate_expression_at(
+                    _validate_record_rule(
+                        f"action {action_name!r}'s {property_name}",
                         expression,
                         entity,
                         entities,
@@ -1499,7 +1500,8 @@ def _validate_entities(
             # A boolean, checked here rather than at evaluation: a rule keyed
             # on a string fires for every record that has one, and the only
             # symptom is a screen that is the wrong colour everywhere.
-            _validate_expression_at(
+            _validate_record_rule(
+                "an appearance rule",
                 rule.when,
                 entity,
                 entities,
@@ -1709,7 +1711,8 @@ def _validate_entities(
                 )
                 dependencies[(entity_name, field_name)] = result.dependencies
             if field.immutable_when:
-                _validate_expression_at(
+                _validate_record_rule(
+                    "immutable_when",
                     field.immutable_when,
                     entity,
                     entities,
@@ -1773,7 +1776,8 @@ def _validate_entities(
                     entity, field_name, document, (*validation_path, "fields"), diagnostics
                 )
             if validation.when:
-                _validate_expression_at(
+                _validate_record_rule(
+                    "a validation",
                     validation.when,
                     entity,
                     entities,
@@ -1783,7 +1787,8 @@ def _validate_entities(
                     expected_type="boolean",
                 )
             if validation.assert_:
-                _validate_expression_at(
+                _validate_record_rule(
+                    "a validation",
                     validation.assert_,
                     entity,
                     entities,
@@ -3153,7 +3158,8 @@ def _validate_reports(
                         (*item_path, "format"),
                     )
                 if item.expression is not None:
-                    _validate_expression_at(
+                    _validate_record_rule(
+                        "a report expression",
                         item.expression,
                         entity,
                         entities,
@@ -3607,6 +3613,74 @@ def _validate_expression_at(
     for issue in result.issues:
         _add(diagnostics, issue.code, issue.message, document, path)
     return result
+
+
+def _validate_record_rule(
+    what: str,
+    expression: str,
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    document: SourceDocument,
+    path: tuple[str | int, ...],
+    diagnostics: list[Diagnostic],
+    **options: Any,
+) -> ExpressionResult:
+    """Check an expression that is evaluated on a record in hand.
+
+    Validations, appearance, action guards, field locks and report items
+    all read the record's own values, so beside the ordinary checks they
+    may not reach rows the record does not hold.
+    """
+
+    result = _validate_expression_at(
+        expression, entity, entities, document, path, diagnostics, **options
+    )
+    _refuse_associated_reads(result, what, entity, entities, document, path, diagnostics)
+    return result
+
+
+def _refuse_associated_reads(
+    result: ExpressionResult,
+    what: str,
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    document: SourceDocument,
+    path: tuple[str | int, ...],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Refuse a step onto an associated collection (D3, `TIDE309`).
+
+    A collection without `cascade` is not part of its record: it is a list
+    of another entity, read through its own query. A rule checked on the
+    record would find nothing there, always -- so it is refused rather than
+    quietly loaded, which is the many-thousand-row read the list exists to
+    avoid.
+    """
+
+    for dependency in result.dependencies:
+        current = entity
+        parts = dependency.split(".")
+        for index, part in enumerate(parts):
+            field = current.fields.get(part)
+            if field is None:
+                break
+            if field.type == "collection" and not field.cascade:
+                _add(
+                    diagnostics,
+                    "TIDE309",
+                    f"{what} reads {'.'.join(parts[: index + 1])!r}, rows the "
+                    f"record does not hold: {current.entity}.{part} is an "
+                    f"associated collection -- a list of {field.target}, read "
+                    "through its own query, not part of the record a rule is "
+                    "checked on",
+                    document,
+                    path,
+                )
+                break
+            target = entities.get(field.target) if field.target else None
+            if target is None:
+                break
+            current = target
 
 
 def _refuse_calculated_reads(
