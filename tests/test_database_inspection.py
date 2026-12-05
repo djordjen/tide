@@ -906,3 +906,182 @@ def test_a_time_column_is_proposed_as_a_time_field(tmp_path: Path) -> None:
     repository = SQLAlchemyRepository(_compiled(proposal, tmp_path), url)
     repository.validate_schema()
     repository.dispose()
+
+
+# --- a database another framework owns: the XPO preset ------------------------
+
+# What XAF and XPO leave in a database beside the application's own tables:
+# their type registry, the security and model-difference tables, and on
+# every business table a lock counter and (where a class is inherited) a
+# pointer into the type registry.
+XPO_DDL = (
+    "CREATE TABLE XPObjectType (OID INTEGER PRIMARY KEY, TypeName VARCHAR(254))",
+    "CREATE TABLE PermissionPolicyUser ("
+    "Oid INTEGER PRIMARY KEY, UserName VARCHAR(100), StoredPassword TEXT)",
+    "CREATE TABLE ModelDifference (Oid INTEGER PRIMARY KEY, UserId VARCHAR(100))",
+    "CREATE TABLE XpoState (Oid INTEGER PRIMARY KEY, Caption VARCHAR(100))",
+    "CREATE TABLE Course ("
+    "OID INTEGER PRIMARY KEY, "
+    "RefNo VARCHAR(20), "
+    '"From" DATE, '
+    "OptimisticLockField INTEGER, "
+    "GCRecord INTEGER, "
+    "ObjectType INTEGER, "
+    "HandledBy INTEGER, "
+    "FOREIGN KEY (ObjectType) REFERENCES XPObjectType(OID), "
+    "FOREIGN KEY (HandledBy) REFERENCES PermissionPolicyUser(Oid))",
+    # A business column that merely shares the name: text, and no foreign key.
+    "CREATE TABLE FilteringCriterion ("
+    "OID INTEGER PRIMARY KEY, ObjectType VARCHAR(100), Criterion TEXT)",
+)
+
+
+@pytest.fixture
+def xpo_url(tmp_path: Path) -> str:
+    url = f"sqlite+pysqlite:///{tmp_path / 'xpo.db'}"
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        for statement in XPO_DDL:
+            connection.exec_driver_sql(statement)
+    engine.dispose()
+    return url
+
+
+def test_without_a_preset_nothing_is_left_out_by_name(xpo_url: str) -> None:
+    """Dropping a table or a column because of what it is called is a guess,
+    so it happens only when the person inspecting says whose database it is."""
+
+    proposal = inspect_schema(xpo_url)
+
+    assert {entity.table for entity in proposal.entities} == {
+        "XPObjectType",
+        "PermissionPolicyUser",
+        "ModelDifference",
+        "XpoState",
+        "Course",
+        "FilteringCriterion",
+    }
+    course = next(entity for entity in proposal.entities if entity.table == "Course")
+    assert "optimistic_lock_field" in dict(course.fields)
+    assert not proposal.preset_excluded
+
+
+def test_the_xpo_preset_leaves_the_frameworks_own_tables_out(xpo_url: str) -> None:
+    proposal = inspect_schema(xpo_url, preset="xpo")
+
+    assert {entity.table for entity in proposal.entities} == {
+        "Course",
+        "FilteringCriterion",
+    }
+    assert set(proposal.preset_excluded) == {
+        "XPObjectType",
+        "PermissionPolicyUser",
+        "ModelDifference",
+        "XpoState",
+    }
+    # Left out by the preset is said separately from left out by the person.
+    assert not set(proposal.preset_excluded) & set(proposal.deselected)
+
+
+def test_the_xpo_preset_does_not_map_the_lock_counter_or_the_type_pointer(
+    xpo_url: str, tmp_path: Path
+) -> None:
+    """Both are XPO's bookkeeping. Proposed as ordinary integers they are a
+    junk column on every form and, worse, one a person could edit."""
+
+    proposal = inspect_schema(xpo_url, preset="xpo")
+    course = next(entity for entity in proposal.entities if entity.table == "Course")
+    fields = dict(course.fields)
+
+    assert "optimistic_lock_field" not in fields
+    assert "object_type" not in fields
+    assert "soft_delete: {field: gc_record}" in course.document()
+    said = "\n".join(str(item) for item in proposal.skipped)
+    assert "Course.OptimisticLockField" in said and "Course.ObjectType" in said
+    # The type pointer is not reported as a reference that lost its target.
+    assert not [item for item in proposal.demoted if "ObjectType" in str(item)]
+
+    # A text column of the same name on a business table is a field like any.
+    criterion = next(
+        entity for entity in proposal.entities if entity.table == "FilteringCriterion"
+    )
+    assert "object_type" in dict(criterion.fields)
+
+    # And the proposal still matches the database it was read from.
+    repository = SQLAlchemyRepository(_compiled(proposal, tmp_path), xpo_url)
+    try:
+        repository.validate_schema()
+    finally:
+        repository.dispose()
+
+
+def test_naming_a_framework_table_brings_it_back(xpo_url: str) -> None:
+    """The preset is a default, not a wall: the users table is left out
+    because it holds password hashes, and asked for by name it is proposed --
+    with the reference to it intact."""
+
+    proposal = inspect_schema(
+        xpo_url, preset="xpo", tables=("Course", "PermissionPolicyUser")
+    )
+
+    assert {entity.table for entity in proposal.entities} == {
+        "Course",
+        "PermissionPolicyUser",
+    }
+    course = next(entity for entity in proposal.entities if entity.table == "Course")
+    assert "type: reference" in dict(course.fields)["handled_by"]
+    assert "PermissionPolicyUser" not in proposal.preset_excluded
+
+
+def test_an_unknown_preset_is_refused() -> None:
+    with pytest.raises(ValueError, match="xpo"):
+        inspect_schema("sqlite+pysqlite:///:memory:", preset="hibernate")
+
+
+def test_a_column_named_like_a_keyword_gets_a_field_an_expression_can_spell(
+    xpo_url: str, tmp_path: Path
+) -> None:
+    """`From` is a natural column name and `from` cannot be written in an
+    expression, so the field it became could never appear in a rule, a
+    filter or a calculated value. Needs no preset: it is true of any schema."""
+
+    from tide.compiler.expressions import validate_expression
+    from tide.model.source import EntitySource
+
+    proposal = inspect_schema(xpo_url)
+    course = next(entity for entity in proposal.entities if entity.table == "Course")
+    fields = dict(course.fields)
+
+    assert "from" not in fields
+    assert "column: From" in fields["from_"]
+
+    model = _compiled(proposal, tmp_path)
+    assert field_label(model.entity(course.name).field("from_")) == "From"
+    source = EntitySource.model_validate(
+        {
+            "entity": "demo.Course",
+            "fields": {
+                "id": {"type": "integer", "primary_key": True},
+                "from_": {"type": "date"},
+            },
+        }
+    )
+    assert not validate_expression(
+        "year(from_) == 2026", entity=source, entities={"demo.Course": source}
+    ).issues
+
+
+def test_the_command_takes_the_preset_and_says_what_it_left_out(
+    xpo_url: str, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("TIDE_DATABASE_URL", xpo_url)
+
+    exit_code = main(["db", "inspect", "--database-env", "--preset", "xpo", "--list"])
+
+    assert exit_code == 0
+    listing = capsys.readouterr().out
+    lines = {line.split()[0]: line for line in listing.splitlines() if line.strip()}
+    assert "left out by the xpo preset" in lines["PermissionPolicyUser"]
+    assert "left out by the xpo preset" in lines["XPObjectType"]
+    assert "propose" in lines["Course"]
+    assert "2 of 6 object(s)" in listing

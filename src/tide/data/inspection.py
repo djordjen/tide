@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields as dataclass_fields
 import fnmatch
+import keyword
 import re
 from typing import Any
 
@@ -55,6 +56,10 @@ class SkippedObject:
 
     name: str
     reason: str
+    #: A column a preset left unmapped because it is the owning
+    #: framework's bookkeeping. Said once per kind, not once per table:
+    #: seventy lines of it would bury the columns that need a decision.
+    bookkeeping: bool = False
 
     def __str__(self) -> str:
         return f"{self.name}: {self.reason}"
@@ -223,6 +228,72 @@ class InspectionProposal:
     demoted: tuple[DemotedReference, ...] = ()
     deselected: tuple[str, ...] = ()
     unmatched: tuple[str, ...] = ()
+    #: The preset the inspection ran under, and the tables it left out.
+    #: Kept apart from `deselected`: one is the person's choice, the
+    #: other a default they may not know was applied.
+    preset: str | None = None
+    preset_excluded: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class _Preset:
+    """What one framework leaves in a database beside the application.
+
+    Leaving a table or column out because of its name is a guess, which
+    is why none of this applies until the person inspecting says whose
+    database it is.
+    """
+
+    #: Names or glob patterns of the framework's own tables.
+    tables: tuple[str, ...]
+    #: A nullable integer column of this name is its lock counter.
+    lock_column: str
+    #: A foreign key into this table is its class discriminator.
+    type_registry: str
+
+
+#: DevExpress XAF over XPO. The tables are the framework's type registry,
+#: its model differences, security (the users table holds password
+#: hashes), audit trail, stored report and dashboard layouts, KPI,
+#: workflow and state machine modules. The framework's *business* base
+#: classes -- `Event`, `Resource`, `FileData`, `Analysis` -- are not
+#: listed: those names are ordinary words another application may own.
+PRESETS: dict[str, _Preset] = {
+    "xpo": _Preset(
+        tables=(
+            "XPObjectType",
+            "XPWeakReference",
+            "ModelDifference",
+            "ModelDifferenceAspect",
+            "PermissionPolicy*",
+            "SecuritySystem*",
+            "AuditDataItemPersistent",
+            "AuditedObjectWeakReference",
+            "ReportData",
+            "ReportDataV2",
+            "DashboardData",
+            "KpiDefinition",
+            "KpiInstance",
+            "KpiHistoryItem",
+            "KpiScorecard",
+            "KpiScorecardScorecards_*",
+            "XpoState",
+            "XpoStateAppearance",
+            "XpoStateMachine",
+            "XpoTransition",
+            "XpoInstanceKey",
+            "XpoRunningWorkflowInstanceInfo",
+            "XpoStartWorkflowRequest",
+            "XpoTrackingRecord",
+            "XpoUserActivityVersion",
+            "XpoWorkflowDefinition",
+            "XpoWorkflowInstance",
+            "XpoWorkflowInstanceControlCommandRequest",
+        ),
+        lock_column="OptimisticLockField",
+        type_registry="XPObjectType",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +328,7 @@ def inspect_schema(
     namespace: str = "legacy",
     tables: tuple[str, ...] = (),
     exclude: tuple[str, ...] = (),
+    preset: str | None = None,
 ) -> InspectionProposal:
     """Reflect a live schema and propose one legacy entity per usable table.
 
@@ -264,7 +336,18 @@ def inspect_schema(
     over every selected table before anything is written out, so a foreign key
     is resolved against the entities the proposal will actually contain rather
     than against the ones the database happens to have.
+
+    `preset` names the framework that owns the database (see `PRESETS`). Its
+    own tables are left out unless a `tables` pattern asks for one, and its
+    bookkeeping columns are not mapped.
     """
+
+    if preset is not None and preset not in PRESETS:
+        raise ValueError(
+            f"unknown inspection preset {preset!r}; known: "
+            + ", ".join(sorted(PRESETS))
+        )
+    conventions = PRESETS[preset] if preset is not None else None
 
     engine = bind if isinstance(bind, Engine) else _create_engine(bind)
     owns_engine = not isinstance(bind, Engine)
@@ -272,12 +355,30 @@ def inspect_schema(
         inspector = inspect(engine)
         available = tuple(inspector.get_table_names(schema=schema))
         selected, deselected, unmatched = _select(available, tables, exclude)
+        preset_excluded: tuple[str, ...] = ()
+        if conventions is not None:
+            # A default, not a wall: a table asked for by a `tables`
+            # pattern is proposed whatever the preset thinks of it.
+            preset_excluded = tuple(
+                name
+                for name in selected
+                if any(_matches(pattern, name) for pattern in conventions.tables)
+                and not any(_matches(pattern, name) for pattern in tables)
+            )
+            selected = tuple(
+                name for name in selected if name not in preset_excluded
+            )
 
         plans: list[_EntityPlan] = []
         skipped: list[SkippedObject] = []
         for table in selected:
             plan, reasons = _plan_entity(
-                inspector, table, schema=schema, namespace=namespace
+                inspector,
+                table,
+                schema=schema,
+                namespace=namespace,
+                conventions=conventions,
+                preset=preset,
             )
             skipped.extend(reasons)
             if plan is not None:
@@ -297,6 +398,8 @@ def inspect_schema(
             tuple(demoted),
             deselected,
             unmatched,
+            preset,
+            preset_excluded,
         )
     finally:
         if owns_engine:
@@ -348,6 +451,8 @@ def _plan_entity(
     *,
     schema: str | None,
     namespace: str,
+    conventions: _Preset | None = None,
+    preset: str | None = None,
 ) -> tuple[_EntityPlan | None, list[SkippedObject]]:
     qualified = f"{schema}.{table}" if schema else table
     skipped: list[SkippedObject] = []
@@ -379,9 +484,20 @@ def _plan_entity(
     soft_delete: str | None = None
     for column in inspector.get_columns(table, schema=schema):
         physical = str(column["name"])
-        name = _field_name(physical, used)
         is_key = physical in key_columns
         reference = None if is_key else references.get(physical)
+        if conventions is not None and not is_key:
+            bookkeeping = _bookkeeping_reason(column, physical, reference, conventions)
+            if bookkeeping is not None:
+                skipped.append(
+                    SkippedObject(
+                        f"{qualified}.{physical}",
+                        f"{bookkeeping}; not mapped under the {preset} preset",
+                        bookkeeping=True,
+                    )
+                )
+                continue
+        name = _field_name(physical, used)
         declaration = _scalar_declaration(column, physical, is_key)
         if (
             declaration is not None
@@ -491,6 +607,34 @@ def _render_entity(
         ),
         demoted,
     )
+
+
+def _bookkeeping_reason(
+    column: Any,
+    physical: str,
+    reference: Any,
+    conventions: _Preset,
+) -> str | None:
+    """Why a column is the owning framework's own, or None when it is not.
+
+    Decided by shape as well as name: a text column that happens to be
+    called `ObjectType` is the application's, and stays.
+    """
+
+    if (
+        reference is None
+        and physical.casefold() == conventions.lock_column.casefold()
+        and bool(column.get("nullable", True))
+        and isinstance(_as_comparable(column["type"]), Integer)
+    ):
+        return "the owning framework's lock counter"
+    if (
+        reference is not None
+        and str(reference.get("referred_table", "")).casefold()
+        == conventions.type_registry.casefold()
+    ):
+        return "a pointer into the owning framework's type registry"
+    return None
 
 
 def _is_xpo_deletion_marker(column: Any, physical: str, is_key: bool) -> bool:
@@ -615,8 +759,17 @@ def _identifier(name: str) -> str:
     return cleaned if cleaned[:1].isalpha() else f"s_{cleaned}"
 
 
+#: Names an expression reads as something other than a field.
+_RESERVED_NAMES = frozenset({"true", "false", "null"})
+
+
 def _field_name(physical: str, used: set[str]) -> str:
     candidate = _snake(physical) or "field"
+    if keyword.iskeyword(candidate) or candidate in _RESERVED_NAMES:
+        # `From`, `Class`, `In`: natural column names an expression cannot
+        # spell, so the field could never appear in a rule, a filter or a
+        # calculated value. The trailing underscore is Python's own answer.
+        candidate = f"{candidate}_"
     if candidate not in used:
         return candidate
     suffix = 2

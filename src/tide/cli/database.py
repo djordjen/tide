@@ -26,6 +26,7 @@ from tide.data import (
     synthesize_collections,
     verify_sqlite_backup,
 )
+from tide.data.inspection import PRESETS as INSPECTION_PRESETS
 from tide.runtime import Channel, Principal, RequestContext, TideRuntimeError
 from tide.services import (
     ActionService,
@@ -107,6 +108,16 @@ def add_database_commands(commands: argparse._SubParsersAction[argparse.Argument
         help=(
             "leave out tables matching this name or glob pattern; repeat for "
             "several, applied after --table"
+        ),
+    )
+    database_inspect.add_argument(
+        "--preset",
+        choices=sorted(INSPECTION_PRESETS),
+        default=None,
+        help=(
+            "say which framework owns the database: its own tables are "
+            "left out unless --table names them, and its bookkeeping "
+            "columns are not mapped (xpo: DevExpress XAF/XPO)"
         ),
     )
     database_inspect.add_argument(
@@ -419,6 +430,7 @@ def _db_inspect(arguments: argparse.Namespace) -> int:
             namespace=arguments.namespace,
             tables=tuple(arguments.tables),
             exclude=tuple(arguments.exclude),
+            preset=arguments.preset,
         )
     except TideRuntimeError as error:
         print(f"Database inspection failed: {error}", file=sys.stderr)
@@ -456,7 +468,10 @@ def _db_inspect(arguments: argparse.Namespace) -> int:
     # proposal to a file still leaves the reader holding the list of what is
     # missing from it.
     for skipped in proposal.skipped:
-        print(f"Not proposed -- {skipped}", file=sys.stderr)
+        if not skipped.bookkeeping:
+            print(f"Not proposed -- {skipped}", file=sys.stderr)
+    for line in _bookkeeping_summary(proposal):
+        print(f"Not mapped -- {line}", file=sys.stderr)
     for demoted in proposal.demoted:
         print(f"Reference dropped -- {demoted}", file=sys.stderr)
     if arguments.runnable:
@@ -487,13 +502,35 @@ def _db_inspect(arguments: argparse.Namespace) -> int:
     print(
         f"Proposed {len(proposal.entities)} entit"
         f"{'y' if len(proposal.entities) == 1 else 'ies'} in {destination}; "
-        f"{len(proposal.skipped)} object(s) not proposed, "
+        f"{sum(not item.bookkeeping for item in proposal.skipped)} object(s) "
+        "not proposed, "
         f"{len(proposal.demoted)} reference(s) dropped, "
-        f"{len(proposal.deselected)} table(s) not selected. "
+        f"{len(proposal.deselected)} table(s) not selected"
+        + (
+            f", {len(proposal.preset_excluded)} left out by the "
+            f"{proposal.preset} preset"
+            if proposal.preset
+            else ""
+        )
+        + ". "
         "Review the files, then: tide model validate "
         f"{destination}"
     )
     return 0 if proposal.entities else 1
+
+
+def _bookkeeping_summary(proposal: InspectionProposal) -> list[str]:
+    """One line per kind of bookkeeping column a preset left unmapped."""
+
+    grouped: dict[tuple[str, str], int] = {}
+    for skipped in proposal.skipped:
+        if skipped.bookkeeping:
+            key = (skipped.name.rsplit(".", 1)[-1], skipped.reason)
+            grouped[key] = grouped.get(key, 0) + 1
+    return [
+        f"{column} on {count} table(s): {reason}"
+        for (column, reason), count in sorted(grouped.items())
+    ]
 
 
 def _print_inspection_listing(
@@ -517,6 +554,11 @@ def _print_inspection_listing(
         # note belongs to a row this listing already has.
         if "." not in name:
             dispositions[name] = f"skip -- {skipped.reason}"
+    for table in proposal.preset_excluded:
+        dispositions[table] = (
+            f"left out by the {proposal.preset} preset "
+            "(name it with --table to include it)"
+        )
     for table in proposal.deselected:
         dispositions.setdefault(table, "not selected")
 
