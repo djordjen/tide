@@ -73,6 +73,7 @@ The v0.1 compiler checks:
   `$` parameters refused;
 - `soft_delete` declarations: the marker field must exist, be an `integer`
   or a `boolean`, and be `readonly` (`TIDE294`);
+- `stored_as` on `time` fields only (`TIDE295`);
 - explicit inline-editor layouts: each row has at most two fields, every
   editable column appears exactly once, and computed, read-only, or hidden
   fields cannot be placed in the editor;

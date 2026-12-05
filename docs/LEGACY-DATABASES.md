@@ -439,6 +439,21 @@ Two SQL Server spellings are mapped rather than treated as foreign:
 | `smallmoney` | `decimal` precision 10, scale 4 |
 | `uniqueidentifier` | `uuid` |
 
+A float of seconds is the third, and it cannot be recognised: DevExpress XPO
+stores every .NET `TimeSpan` as a `float` of seconds, whether it means a time
+of day or a length of time, and reflection sees only a number. The inspector
+proposes such a column as a `decimal`; change it by hand to what it is --
+
+```yaml
+  start_time: {type: time, stored_as: seconds, column: StartTime}
+  remind_in:  {type: duration, column: RemindIn}
+```
+
+-- and `validate_schema()` accepts the float column under either. Values are
+converted at the adapter, so nothing above it sees a number, and a write
+stores the seconds the owning application expects. A native `TIME` column is
+proposed as `time` with nothing to add.
+
 `money` is a storage type, not a semantic one, so it stays out of portable
 metadata: the same YAML still deploys against SQLite. The capacities are stated
 in one place that both the inspector and `validate_schema()` read, so a

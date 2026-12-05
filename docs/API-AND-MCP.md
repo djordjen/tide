@@ -635,6 +635,11 @@ ask what the draft invoices come to without paging through them. The MCP
 handling, the exact `avg` contract, and what is refused -- are in
 [the query contract](QUERY-AND-CONCURRENCY.md).
 
+A `time` field travels as `"HH:MM:SS"` and a `duration` as an ISO 8601
+duration (`"PT1H30M"`). On input a duration is also accepted as `"1:30"`,
+`"01:30:00"` or a number of seconds, in bodies and in filter values alike;
+both types take the range operators.
+
 `POST /api/v1/{resource}/_mass-update` applies one change set to a
 selection wherever update is exposed: `changes` is the same generated
 update payload the PATCH route validates, `targets` is up to 1,000

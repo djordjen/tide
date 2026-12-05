@@ -598,6 +598,43 @@ document it does not have yet and refuses to exchange or remove the one it
 has. An author who wants a file field frozen outright writes `immutable_when`
 and gets it verbatim.
 
+## Times and durations
+
+Two field types carry clock values:
+
+| | `time` | `duration` |
+|---|---|---|
+| Means | a wall-clock time of day, no zone | a length of time |
+| Over REST and MCP | `"09:00:00"` | `"PT1H30M"` (ISO 8601) |
+| Also accepted on input | `"9:00"` in the terminal | `"1:30"`, `"01:30:00"`, a number of seconds |
+| Shown as | `09:00` | `1:30` |
+| Managed column | `TIME` | a `FLOAT` of seconds |
+
+```yaml
+fields:
+  starts:    {type: time}
+  remind_in: {type: duration}
+```
+
+Seconds are shown only when they are not zero, and a duration counts hours
+without rolling into days (`26:00`). Both types sort and take range filters
+(`gte`, `lte`) through the query contract; neither is summarizable, and
+expressions can compare them only with their own kind.
+
+A `time` held in a numeric column of seconds since midnight -- how
+DevExpress XPO stores a time-of-day `TimeSpan` -- says so with
+`stored_as: seconds`. A `duration` is seconds in every database, so it has
+nothing to declare; `TIDE295` refuses `stored_as` on anything but a `time`.
+
+```yaml
+fields:
+  starts:    {type: time, stored_as: seconds, column: StartTime}
+  remind_in: {type: duration, column: RemindIn}
+```
+
+There is deliberately no `float` type: a model whose rule is exact decimals
+end to end has no inexact number to offer.
+
 ## Soft delete
 
 Some schemas never remove a row: they mark it. An entity says so once, naming
