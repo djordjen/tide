@@ -111,7 +111,9 @@ Remote renderers receive the safe browse subset at
 `GET /api/v1/_tide/presentation`. The versioned manifest contains only
 navigation items the principal can list and only columns that principal may
 read. Search, named filters, and sort choices are removed when they depend on a
-protected field. It also supplies the generated resource/query paths, identity
+protected field -- for a named filter, when its expression reads anything the
+principal may not. A named filter is listed by name and label; what it means
+stays on the server and a query names it. It also supplies the generated resource/query paths, identity
 field, labels, types, formats, alignment, reference targets, fetch size, and
 available operations. This is presentation discovery, not authorization:
 FastAPI rechecks every subsequent request. Raw YAML, expressions, credentials,

@@ -124,9 +124,8 @@ Rules that are deliberate:
 
 A virtual computed field built from these functions carries its value on every
 record but is still not sortable or filterable (see below); a row policy, a
-lookup filter, a validation rule and an appearance rule may use them freely.
-A view's named filter is still a list of direct field comparisons, so it
-cannot call a function yet.
+lookup filter, a view's [named filter](#named-filters), a validation rule and
+an appearance rule may use them freely.
 
 ### Coming from XAF criteria
 
@@ -244,7 +243,8 @@ It cannot be summarized, and a virtual expression that computes anything
 
 ## Named filters
 
-Developer-defined filters are reusable application metadata:
+A browse view declares the filters a person may pick from, each a label and
+one boolean expression over the view's entity:
 
 ```yaml
 filters:
@@ -252,15 +252,57 @@ filters:
     label: Overdue invoices
     criteria: "status == 'open' and due_date < today()"
 
-  high_value:
-    label: High-value invoices
-    criteria: "total >= 10000"
+  attention:
+    label: Needs attention
+    criteria: "status == 'draft' or total >= 2000"
+
+  this_year_for_vips:
+    label: This year, key accounts
+    criteria: "year(invoice_date) == year(today()) and customer.segment == 'key'"
+
+  unlined:
+    label: Without lines
+    criteria: "count(lines) == 0"
 ```
 
-User-created filters should compile into a validated structured expression;
-REST and MCP clients should not submit arbitrary SQL or unrestricted expression
-text. Filterable fields and operators are allow-listed by the application
-model and permissions.
+The criteria is the whole expression language: `and`, `or` and `not`,
+comparisons, the [scalar functions](#scalar-functions), a path through
+references, and an aggregate over a collection. It is validated when the
+model compiles, typed against the entity, and must be a boolean.
+
+**The filter runs where the rows are read.** The records service adds the
+declared expression to the query beside the caller's own conditions and the
+row policies, so the page, its cursor, the footer summaries, a column
+funnel's list of values and an export all answer for the same filtered set.
+A cursor issued under one filter is refused under another.
+
+**A filter travels by name.** A query says *which* filter -- the view and the
+filter's name -- and the server reads the expression from its own model. The
+presentation manifest carries a filter's name and label and nothing of what it
+means; no request has a place for an expression, so REST and MCP clients
+cannot submit one. A name that is not a declared filter of a browse over the
+queried entity is a bad query (`400`).
+
+**Asking is reading.** Narrowing by a value says which rows hold it. A filter
+whose expression reads a field the principal may not read -- or crosses into
+an entity they may not read -- is not offered in the manifest, and a query
+that names it anyway is refused (`403`). This is the opposite of a
+[lookup filter](APPLICATION-MODEL.md) or a row policy, which belong to the
+model and apply whoever is asking: a named filter is a question a person
+chooses to ask.
+
+**What a filter cannot read.** A virtual computed field is worked out per
+record after the rows have been read, so there is nothing for the query to
+compare; the compiler refuses it with `TIDE296`. When the field is only a
+path (`customer_name` computed as `customer.name`) the message says to write
+the path instead. On a SQL database the readiness check also translates every
+view's filters, so an expression SQL cannot carry -- two collections deep, for
+instance -- stops the server starting rather than failing the first person who
+picks it.
+
+The terminal offers every declared filter and the server answers for the ones
+a principal may not ask; MCP's `search` tool takes conditions and does not
+take a named filter.
 
 ## Validation rules
 

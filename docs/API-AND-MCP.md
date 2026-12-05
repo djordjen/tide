@@ -279,9 +279,14 @@ the caller names.
 {
   "view": "sales.Invoice.browse",
   "filters": [{"field": "status", "operator": "eq", "value": "draft"}],
-  "sort": [{"field": "invoice_date", "descending": true}]
+  "sort": [{"field": "invoice_date", "descending": true}],
+  "named_filter": "attention"
 }
 ```
+
+`named_filter` is optional and names one of the view's own declared filters;
+the file's heading then says `Filter: Needs attention` -- the label a person
+picked, not the expression behind it.
 
 The service pages the same secured query the grid ran, so row policies, field
 reads and the row-policy recheck all hold without being restated. The columns
@@ -358,8 +363,8 @@ renderer foundation. It projects the compiler-normalized application
 navigation, browse metadata, and safe form editor facts into a versioned,
 principal-bound contract:
 resource/query paths, identity fields, visible readable columns, labels, types,
-alignment and formats, reference targets, search, structured named filters,
-sortable fields, fetch size, currently available REST operations, required
+alignment and formats, reference targets, search, named filters by name and
+label, sortable fields, fetch size, currently available REST operations, required
 state, choices, masks, numeric constraints, and resolved
 defaults. Whole views, empty navigation groups, protected fields, and controls
 that depend on a protected field are omitted. The projection never returns raw
@@ -618,8 +623,17 @@ URLs while preserving the same allow-listed field/operator/type validation,
 row policies, protected projections, deterministic ordering, bounded page
 size, and principal-bound cursors as local service calls.
 
+A query may also carry `named_filter`, `{"view": ..., "name": ...}`: one of
+the filters a browse view over this resource declares. The server applies
+that filter's declared expression -- any expression, not only comparisons --
+beside the body's own `filters`. The key names a declaration and never
+carries one: an unknown view or name is `400`, a filter that reads a value
+the principal may not read is `403`, and a body with no filter chosen omits
+the key. The manifest lists each view's usable filters as `{name, label}`.
+
 `POST /api/v1/{resource}/_distinct` answers one column's distinct values
-under the same typed conditions (`{field, filters}` in, values beside
+under the same typed conditions (`{field, filters}` and optionally the same
+`named_filter` in, values beside
 display names and a `truncated` flag out) -- what a column filter's
 checkbox list is made of, and equally a way for an API or MCP consumer to
 ask what a column holds without paging. The filter contract gained `in`
