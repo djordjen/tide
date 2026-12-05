@@ -673,6 +673,8 @@ def _field_schema(field: NormalizedField) -> TideMcpFieldSchema:
         or (
             metadata.get("computed")
             and metadata["computed"].get("materialization") == "virtual"
+            # A bare reference path is the one virtual shape a query can ask.
+            and metadata.get("reference_path") is None
         )
     )
     operators: tuple[str, ...]

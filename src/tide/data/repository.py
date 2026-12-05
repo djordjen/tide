@@ -84,9 +84,30 @@ class RelationshipLoad:
 
 
 @dataclass(frozen=True, slots=True)
+class ReferencePath:
+    """A query field whose value another row stores, reached by references.
+
+    ``name`` is what filters and sorts call it -- the computed field -- and
+    the rest says where its value lives: each hop a reference field and the
+    entity it targets, then the stored field on the last of them.
+    """
+
+    name: str
+    hops: tuple[tuple[str, str], ...]
+    field: str
+
+    @property
+    def expression(self) -> str:
+        return ".".join((*(hop for hop, _target in self.hops), self.field))
+
+
+@dataclass(frozen=True, slots=True)
 class RelationshipLoadPlan:
     loads: tuple[RelationshipLoad, ...] = ()
     entity_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # The root entity's path fields, so a filter, a sort, a page boundary
+    # or a distinct list naming one resolves it instead of refusing it.
+    reference_paths: tuple[ReferencePath, ...] = ()
     # Bindings for any ``$`` parameter the entity criteria name, carried with
     # them so hydration evaluates the same predicate the root query did.
     criteria_parameters: Mapping[str, Any] = field(

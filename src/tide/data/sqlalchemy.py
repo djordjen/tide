@@ -531,15 +531,18 @@ class SQLAlchemyRepository:
             criteria_parameters=criteria_parameters,
             relationships=relationships,
         )
+        resolve = self._field_resolver(
+            entity, table, relationships, criteria_parameters
+        )
         if query.after is not None:
             predicates.append(
-                _cursor_predicate(table, query.sort, query.after)
+                _cursor_predicate(table, query.sort, query.after, resolve)
             )
         statement = select(table)
         if predicates:
             statement = statement.where(and_(*predicates))
         for sort in query.sort:
-            column = table.c.get(sort.field)
+            column = resolve(sort.field)
             if column is None:
                 raise QueryTranslationError(
                     f"field {entity}.{sort.field} is not stored and cannot be sorted in SQL"
@@ -576,11 +579,51 @@ class SQLAlchemyRepository:
             )
             for criteria in row_criteria
         ]
+        resolve = self._field_resolver(
+            entity, table, relationships, criteria_parameters
+        )
         predicates.extend(
-            _filter_predicate(normalized_entity, table, condition)
+            _filter_predicate(normalized_entity, table, condition, resolve)
             for condition in filters
         )
         return predicates
+
+    def _field_resolver(
+        self,
+        entity: str,
+        table: Any,
+        relationships: RelationshipLoadPlan | None,
+        criteria_parameters: Mapping[str, Any],
+    ) -> Any:
+        """Name a query field's SQL: its column, or its path's subquery.
+
+        A path field is a correlated scalar subquery through the references
+        it names, built by the same translator row policies use -- so each
+        row it passes through is held to its own read criteria, and one
+        that fails them reads as null.
+        """
+
+        paths = {
+            path.name: path
+            for path in (relationships.reference_paths if relationships else ())
+        }
+        normalized = self.model.entity(entity)
+
+        def resolve(name: str) -> Any:
+            path = paths.get(name)
+            if path is None:
+                return table.c.get(name)
+            return translate_expression(
+                path.expression,
+                model=self.model,
+                entity=normalized,
+                columns=table.c,
+                tables=self._tables,
+                relationship_criteria=_plan_relationship_criteria(relationships),
+                parameters=criteria_parameters,
+            )
+
+        return resolve
 
     _SUMMARY_EXPRESSIONS = {
         "sum": func.sum,
@@ -628,11 +671,37 @@ class SQLAlchemyRepository:
         limit: int = 200,
     ) -> Select[Any]:
         table = self.table(entity)
-        column = table.c.get(field)
+        column = self._field_resolver(
+            entity, table, relationships, criteria_parameters
+        )(field)
         if column is None:
             raise QueryTranslationError(
                 f"field {entity}.{field} is not stored and cannot be "
                 "enumerated in SQL"
+            )
+        if field not in table.c:
+            # A path field: grouped through a derived table, because SQL
+            # Server refuses a subquery in a GROUP BY list.
+            # The root table is named outright: a statement selecting only
+            # a correlated subquery has no FROM of its own to correlate with.
+            inner = select(column.label("tide_value")).select_from(table)
+            path_predicates = self._criteria_predicates(
+                entity,
+                table,
+                filters,
+                row_criteria=row_criteria,
+                criteria_parameters=criteria_parameters,
+                relationships=relationships,
+            )
+            if path_predicates:
+                inner = inner.where(and_(*path_predicates))
+            values = inner.subquery("tide_values")
+            value = values.c.tide_value
+            return (
+                select(value)
+                .group_by(value)
+                .order_by(_sort_null_rank(value, False), value.asc())
+                .limit(limit + 1)
             )
         # GROUP BY, not DISTINCT: the null-rank CASE below is not in the
         # select list, and SQL Server refuses that combination outright
@@ -1653,8 +1722,13 @@ def _filter_predicate(
     entity: NormalizedEntity,
     table: Table,
     condition: FilterCondition,
+    resolve: Any = None,
 ) -> ColumnElement[bool]:
-    column = table.c.get(condition.field)
+    column = (
+        resolve(condition.field)
+        if resolve is not None
+        else table.c.get(condition.field)
+    )
     if column is None:
         raise QueryTranslationError(
             f"field {entity.name}.{condition.field} is not stored and cannot be filtered in SQL"
@@ -1696,11 +1770,14 @@ def _cursor_predicate(
     table: Table,
     sort_fields: tuple[SortField, ...],
     boundary: tuple[Any, ...],
+    resolve: Any = None,
 ) -> ColumnElement[bool]:
     prefix: list[ColumnElement[bool]] = []
     branches: list[ColumnElement[bool]] = []
     for sort, boundary_value in zip(sort_fields, boundary):
-        column = table.c.get(sort.field)
+        column = (
+            resolve(sort.field) if resolve is not None else table.c.get(sort.field)
+        )
         if column is None:
             raise QueryTranslationError(
                 f"field {table.name}.{sort.field} is not stored and cannot be paged in SQL"

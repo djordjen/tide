@@ -465,11 +465,23 @@ def browse_sortable_fields(
         name
         for name in columns
         if entity.field(name).metadata["type"] not in {"collection", "reference", "file"}
-        and not (
-            entity.field(name).metadata.get("computed")
-            and entity.field(name).metadata["computed"].get("materialization")
-            == "virtual"
-        )
+        and _is_queryable(entity.field(name))
+    )
+
+
+def _is_queryable(field: NormalizedField) -> bool:
+    """Whether a field has something a query can ask a database about.
+
+    A stored field does, and so does a virtual computed field that is
+    nothing but a reference path -- the value another row stores. Any other
+    virtual expression exists only once a record is read.
+    """
+
+    computed = field.metadata.get("computed")
+    return not (
+        computed
+        and computed.get("materialization") == "virtual"
+        and field.metadata.get("reference_path") is None
     )
 
 
@@ -490,11 +502,7 @@ def browse_filterable_fields(
         name
         for name in columns
         if entity.field(name).metadata["type"] not in {"collection", "file"}
-        and not (
-            entity.field(name).metadata.get("computed")
-            and entity.field(name).metadata["computed"].get("materialization")
-            == "virtual"
-        )
+        and _is_queryable(entity.field(name))
     )
 
 

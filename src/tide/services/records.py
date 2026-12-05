@@ -31,6 +31,7 @@ from tide.data.repository import (
     DeleteReference,
     FilterCondition as FilterCondition,
     QuerySpec,
+    ReferencePath,
     RelationshipLoad,
     RelationshipLoadPlan,
     Repository,
@@ -842,6 +843,13 @@ class RecordsService:
                 raise ValueError(
                     f"unknown summary function {request.function!r}"
                 )
+            if entity.fields[request.field].metadata.get("reference_path"):
+                # A path field filters and sorts; an aggregate over another
+                # row's value is a different query nobody has asked for yet.
+                raise ValueError(
+                    f"field {request.field!r} is not stored and cannot be "
+                    "summarized"
+                )
             field_type = str(entity.fields[request.field].metadata["type"])
             if field_type not in SUMMARIZABLE_FIELD_TYPES[request.function]:
                 raise ValueError(
@@ -927,20 +935,27 @@ class RecordsService:
 
         has_more = len(authorized) > query.limit
         page_records = authorized[: query.limit]
+        # One batched walk per path for the whole page: the values a person
+        # reads, and the ones a boundary must carry for a path sort.
+        path_values = self._reference_path_values(entity, page_records, context)
         next_cursor = None
         if has_more and page_records:
+            last, last_paths = page_records[-1], path_values[-1]
             next_cursor = self.cursor_store.issue(
                 CursorState(
                     version=CURSOR_VERSION,
                     shape=shape,
                     values=tuple(
-                        page_records[-1].get(sort.field)
+                        last_paths[sort.field]
+                        if sort.field in last_paths
+                        else last.get(sort.field)
                         for sort in effective_sort
                     ),
                 )
             )
         projected = tuple(
-            self._project(entity, record, context) for record in page_records
+            self._project(entity, record, context, path_values=resolved)
+            for record, resolved in zip(page_records, path_values)
         )
         return QueryPage(
             records=projected,
@@ -972,6 +987,18 @@ class RecordsService:
             )
         field = entity.fields[field_name]
         computed = field.metadata.get("computed")
+        path = field.metadata.get("reference_path")
+        if path is not None:
+            # A value another row stores, reached through references: it
+            # translates exactly, so it may be asked about -- by a principal
+            # who may read every row and field the path passes through.
+            # Filtering on a value is reading it.
+            if not self.reference_path_readable(entity_name, path, context):
+                raise AuthorizationError(
+                    f"field {field_name!r} cannot be used to filter, sort "
+                    "or summarize"
+                )
+            return
         if field.metadata["type"] == "collection" or (
             computed and computed.get("materialization") == "virtual"
         ):
@@ -2090,6 +2117,92 @@ class RecordsService:
         if issues:
             raise ValidationFailed(issues)
 
+    def reference_path_readable(
+        self,
+        entity_name: str,
+        path: Mapping[str, Any],
+        context: RequestContext,
+    ) -> bool:
+        """Whether this principal may read everything a path passes through."""
+
+        current = entity_name
+        for hop, target in path["hops"]:
+            if not self.security.can_read_field(current, str(hop), context):
+                return False
+            if not self.security.can_access_entity(
+                self.model.entity(str(target)), "read", context
+            ):
+                return False
+            current = str(target)
+        return self.security.can_read_field(current, str(path["field"]), context)
+
+    def _reference_path_values(
+        self,
+        entity: NormalizedEntity,
+        records: Sequence[Mapping[str, Any]],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        """Resolve every path field for ``records``, one load per hop.
+
+        The same authority a direct read would have: a path the principal
+        may not read end to end projects as protected, and a row the
+        target's read criteria refuse -- a policy, or a deleted marker --
+        is as absent as one that was never there, which is exactly what the
+        SQL adapter's subquery answers when the field is filtered or sorted.
+        """
+
+        resolved: list[dict[str, Any]] = [{} for _ in records]
+        parameters = self.security.policy_parameters(context)
+        loaded: dict[tuple[str, Any], Mapping[str, Any] | None] = {}
+        for field in entity.fields.values():
+            path = field.metadata.get("reference_path")
+            if path is None:
+                continue
+            if not self.reference_path_readable(entity.name, path, context):
+                for values in resolved:
+                    values[field.name] = PROTECTED
+                continue
+            current: list[Mapping[str, Any] | None] = list(records)
+            for hop, target in path["hops"]:
+                target_name = str(target)
+                wanted = {
+                    row.get(str(hop))
+                    for row in current
+                    if row is not None and row.get(str(hop)) is not None
+                }
+                missing = [
+                    identity
+                    for identity in wanted
+                    if (target_name, identity) not in loaded
+                ]
+                if missing:
+                    rows = self.repository.get_many(
+                        target_name,
+                        missing,
+                        row_criteria=self.security.row_criteria(target_name, "read"),
+                        criteria_parameters=parameters,
+                    )
+                    for identity in missing:
+                        row = rows.get(identity)
+                        if row is not None and not self.security.row_allowed(
+                            target_name, "read", row, context
+                        ):
+                            row = None
+                        loaded[(target_name, identity)] = row
+                current = [
+                    loaded.get((target_name, row.get(str(hop))))
+                    if row is not None and row.get(str(hop)) is not None
+                    else None
+                    for row in current
+                ]
+            for values, reached in zip(resolved, current):
+                values[field.name] = (
+                    reached.get(str(path["field"]))
+                    if reached is not None
+                    else None
+                )
+        return resolved
+
     def _relationship_plan(
         self,
         entity_name: str,
@@ -2140,6 +2253,18 @@ class RecordsService:
         return RelationshipLoadPlan(
             loads=tuple(loads.values()),
             entity_criteria=entity_criteria,
+            reference_paths=tuple(
+                ReferencePath(
+                    name=field.name,
+                    hops=tuple(
+                        (str(hop), str(target))
+                        for hop, target in field.metadata["reference_path"]["hops"]
+                    ),
+                    field=str(field.metadata["reference_path"]["field"]),
+                )
+                for field in self.model.entity(entity_name).fields.values()
+                if field.metadata.get("reference_path") is not None
+            ),
             criteria_parameters=self.security.policy_parameters(context),
             max_depth=self.relationship_max_depth,
             max_items=self.relationship_max_items,
@@ -2152,11 +2277,29 @@ class RecordsService:
         context: RequestContext,
         *,
         depth: int = 0,
+        path_values: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         values = deepcopy(dict(source))
+        withheld: set[str] = set()
         for field_name, field in entity.fields.items():
             computed = field.metadata.get("computed")
             if computed and computed.get("materialization") == "virtual":
+                if field.metadata.get("reference_path") is not None:
+                    # Evaluating `course.course_type.name` over a row that
+                    # holds only the course's key reaches nothing; the path
+                    # is walked through the rows it names instead. A page
+                    # hands its batch in, a single record walks alone.
+                    if path_values is None:
+                        path_values = self._reference_path_values(
+                            entity, [values], context
+                        )[0]
+                    values[field_name] = path_values.get(field_name)
+                    if values[field_name] is PROTECTED:
+                        # Named here so the sentinel itself is what the
+                        # record carries: everything downstream tests it by
+                        # identity, and a copied value would pass as data.
+                        withheld.add(field_name)
+                    continue
                 try:
                     values[field_name] = evaluate_expression(
                         computed["expression"], values
@@ -2168,7 +2311,9 @@ class RecordsService:
                     values[field_name] = None
         result: dict[str, Any] = {}
         for field_name, field in entity.fields.items():
-            if not self.security.can_read_field(entity.name, field_name, context):
+            if field_name in withheld or not self.security.can_read_field(
+                entity.name, field_name, context
+            ):
                 result[field_name] = PROTECTED
                 continue
             value = values.get(field_name)

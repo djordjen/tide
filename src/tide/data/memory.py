@@ -21,6 +21,7 @@ from tide.data.repository import (
     OnWritten,
     QuerySpec,
     RelationshipLoadPlan,
+    ReferencePath,
     RowPolicyMismatch,
     SoftDeleteMarker,
     SortField,
@@ -209,11 +210,50 @@ class InMemoryRepository:
             for record in records
             if all(bool(evaluate_expression(criteria, record, parameters=criteria_parameters)) for criteria in row_criteria)
         ]
+        if relationships is not None and relationships.reference_paths:
+            # Path fields are resolved onto each row before any filter, sort
+            # or boundary reads them, so every later step sees a plain value.
+            for record in records:
+                for path in relationships.reference_paths:
+                    record[path.name] = self._reference_path_value(
+                        record, path, relationships
+                    )
         for condition in filters:
             records = [
                 record for record in records if matches_filter(record, condition)
             ]
         return records
+
+    def _reference_path_value(
+        self,
+        record: Mapping[str, Any],
+        path: ReferencePath,
+        plan: RelationshipLoadPlan,
+    ) -> Any:
+        """Walk a path's references; anything unreachable reads as null.
+
+        A row the target's read criteria refuse -- a policy, or a deleted
+        marker -- is as absent as one that was never there, which is what
+        the SQL adapter's correlated subquery answers too.
+        """
+
+        criteria = dict(plan.entity_criteria)
+        current: Mapping[str, Any] | None = record
+        for hop, target in path.hops:
+            identity = current.get(hop) if current is not None else None
+            if identity is None:
+                return None
+            current = self._records.get(target, {}).get(identity)
+            if current is None or not all(
+                bool(
+                    evaluate_expression(
+                        expression, current, parameters=plan.criteria_parameters
+                    )
+                )
+                for expression in criteria.get(target, ())
+            ):
+                return None
+        return current.get(path.field) if current is not None else None
 
     @scoped(writes=False)
     def distinct(

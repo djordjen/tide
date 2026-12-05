@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
 from tide.services.records import MASS_UPDATE_TARGET_LIMIT
@@ -89,8 +89,15 @@ def build_presentation_manifest(
     base_path: str,
     export_formats: tuple[str, ...] = (),
     report_formats: tuple[str, ...] = ("csv", "html"),
+    path_readable: Callable[[str, Mapping[str, Any]], bool] | None = None,
 ) -> TidePresentationManifest:
-    """Build the safe presentation subset available to one principal."""
+    """Build the safe presentation subset available to one principal.
+
+    ``path_readable`` answers whether this principal may read everything a
+    reference-path field passes through. The session's capability lists
+    cannot: they describe REST-exposed entities, and a path may cross one
+    that is not exposed at all.
+    """
 
     accessible_columns: dict[str, tuple[str, ...]] = {}
     for view in model.views.values():
@@ -220,13 +227,18 @@ def build_presentation_manifest(
                 # an arrangement may sort and funnel what it shows. The
                 # field-type rules still decide, and the service still
                 # refuses what it always refused.
-                sortable_fields=browse_sortable_fields(
-                    arrangeable,
-                    entity,
+                # A path field is offered only where the service would
+                # answer it: a grid must never offer a sort the server
+                # would refuse.
+                sortable_fields=tuple(
+                    name
+                    for name in browse_sortable_fields(arrangeable, entity)
+                    if _path_askable(entity, name, path_readable)
                 ),
-                filterable_fields=browse_filterable_fields(
-                    arrangeable,
-                    entity,
+                filterable_fields=tuple(
+                    name
+                    for name in browse_filterable_fields(arrangeable, entity)
+                    if _path_askable(entity, name, path_readable)
                 ),
                 summaries=tuple(
                     TideSummaryInput(field=name, function=str(function))
@@ -1034,3 +1046,14 @@ def _safe_display_template(
 
 def _primary_key(entity: NormalizedEntity) -> str:
     return entity.primary_key.name
+
+
+def _path_askable(
+    entity: NormalizedEntity,
+    name: str,
+    path_readable: Callable[[str, Mapping[str, Any]], bool] | None,
+) -> bool:
+    path = entity.field(name).metadata.get("reference_path")
+    if path is None or path_readable is None:
+        return True
+    return path_readable(entity.name, path)

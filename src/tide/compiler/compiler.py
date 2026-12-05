@@ -235,7 +235,12 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
             field_name: NormalizedField(
                 name=field_name,
                 metadata=immutable_mapping(
-                    field.model_dump(mode="python", by_alias=True, exclude_none=True)
+                    {
+                        **field.model_dump(
+                            mode="python", by_alias=True, exclude_none=True
+                        ),
+                        **_reference_path_metadata(entity, field, entities),
+                    }
                 ),
                 target_entity=field.target,
                 dependencies=dependency_map.get((entity_name, field_name), ()),
@@ -3432,6 +3437,56 @@ def _validate_handler_reference(
             document,
             path,
         )
+
+
+_BARE_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+
+
+def _reference_path_metadata(
+    entity: EntitySource,
+    field: FieldSource,
+    entities: Mapping[str, EntitySource],
+) -> dict[str, Any]:
+    """Mark a virtual computed field that is nothing but a reference path.
+
+    `course.course_type.name` is a value another row already stores, reached
+    through references. That is the one computed shape a query can sort and
+    filter exactly, and the one a read must load related rows to show, so
+    the compiler resolves it once and every layer reads the answer.
+    """
+
+    computed = field.computed
+    if computed is None or computed.materialization != "virtual":
+        return {}
+    expression = computed.expression.strip()
+    if _BARE_PATH.fullmatch(expression) is None:
+        return {}
+    *hop_names, terminal_name = expression.split(".")
+    current = entity
+    hops: list[tuple[str, str]] = []
+    for hop_name in hop_names:
+        hop = current.fields.get(hop_name)
+        if hop is None or hop.type != "reference" or hop.target not in entities:
+            return {}
+        hops.append((hop_name, str(hop.target)))
+        current = entities[str(hop.target)]
+    terminal = current.fields.get(terminal_name)
+    if (
+        terminal is None
+        or terminal.type in {"reference", "collection", "file"}
+        or (
+            terminal.computed is not None
+            and terminal.computed.materialization == "virtual"
+        )
+    ):
+        return {}
+    return {
+        "reference_path": {
+            "hops": tuple(hops),
+            "entity": current.entity,
+            "field": terminal_name,
+        }
+    }
 
 
 def _soft_delete_criteria(entity: EntitySource) -> str | None:
