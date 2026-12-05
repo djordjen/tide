@@ -10,7 +10,24 @@ import operator
 import re
 from typing import Any, Mapping
 
-from sqlalchemy import Date, Numeric, and_, cast, exists, false, func, not_, or_, select, true
+from sqlalchemy import (
+    Date,
+    Numeric,
+    String,
+    Unicode,
+    and_,
+    case,
+    cast,
+    exists,
+    extract,
+    false,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    true,
+)
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.functions import FunctionElement
@@ -47,6 +64,91 @@ def _compile_current_date_mssql(
     **_kwargs: Any,
 ) -> str:
     return "CAST(GETDATE() AS DATE)"
+
+
+class _TideAddDays(FunctionElement[date]):
+    """`add_days(date, days)`: the date that many days later."""
+
+    type = Date()
+    inherit_cache = True
+
+
+@compiles(_TideAddDays)
+def _compile_add_days_default(element: _TideAddDays, compiler: Any, **kwargs: Any) -> str:
+    day, days = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    return f"date({day}, CAST({days} AS TEXT) || ' days')"
+
+
+@compiles(_TideAddDays, "mssql")
+def _compile_add_days_mssql(element: _TideAddDays, compiler: Any, **kwargs: Any) -> str:
+    day, days = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    return f"DATEADD(day, {days}, {day})"
+
+
+class _TideToDate(FunctionElement[date]):
+    """`to_date(value)`: the calendar day of a datetime."""
+
+    type = Date()
+    inherit_cache = True
+
+
+@compiles(_TideToDate)
+def _compile_to_date_default(element: _TideToDate, compiler: Any, **kwargs: Any) -> str:
+    (value,) = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    return f"date({value})"
+
+
+@compiles(_TideToDate, "mssql")
+def _compile_to_date_mssql(element: _TideToDate, compiler: Any, **kwargs: Any) -> str:
+    (value,) = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    return f"CAST({value} AS DATE)"
+
+
+class _TideStartOfWeek(FunctionElement[date]):
+    """`start_of_week(date)`: the Monday on or before it."""
+
+    type = Date()
+    inherit_cache = True
+
+
+@compiles(_TideStartOfWeek)
+def _compile_start_of_week_default(
+    element: _TideStartOfWeek, compiler: Any, **kwargs: Any
+) -> str:
+    (day,) = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    # `weekday 0` moves forward to Sunday (staying put on one), and the
+    # Monday of that week is six days before it.
+    return f"date({day}, 'weekday 0', '-6 days')"
+
+
+@compiles(_TideStartOfWeek, "mssql")
+def _compile_start_of_week_mssql(
+    element: _TideStartOfWeek, compiler: Any, **kwargs: Any
+) -> str:
+    (day,) = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    # Days since 1900-01-01, a Monday: the answer does not depend on the
+    # session's DATEFIRST the way DATEPART(weekday, ...) does.
+    since_monday = f"((DATEDIFF(day, '19000101', {day}) % 7) + 7) % 7"
+    return f"DATEADD(day, -({since_monday}), {day})"
+
+
+class _TideRight(FunctionElement[str]):
+    """The last `count` characters of a text."""
+
+    type = Unicode()
+    inherit_cache = True
+
+
+@compiles(_TideRight)
+def _compile_right_default(element: _TideRight, compiler: Any, **kwargs: Any) -> str:
+    value, count = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    return f"substr({value}, -({count}))"
+
+
+@compiles(_TideRight, "mssql")
+def _compile_right_mssql(element: _TideRight, compiler: Any, **kwargs: Any) -> str:
+    value, count = (compiler.process(clause, **kwargs) for clause in element.clauses)
+    return f"RIGHT({value}, {count})"
 
 
 def translate_expression(
@@ -252,6 +354,58 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
         arguments = [self.visit(argument) for argument in node.args]
         if name == "today" and not arguments:
             return _TideCurrentDate()
+        if name == "iif" and len(arguments) == 3:
+            condition, then, otherwise = (
+                self._scalar(argument, "iif") for argument in arguments
+            )
+            return case((condition, then), else_=otherwise)
+        if name == "concat" and arguments:
+            parts = [
+                _text_part(self._scalar(argument, "concat")) for argument in arguments
+            ]
+            joined = parts[0]
+            for part in parts[1:]:
+                joined = joined.concat(part)
+            return joined
+        if name == "pad_left" and len(arguments) in {2, 3}:
+            value = self._scalar(arguments[0], "pad_left")
+            width = arguments[1]
+            fill = arguments[2] if len(arguments) == 3 else " "
+            if not isinstance(width, int) or not isinstance(fill, str):
+                raise QueryTranslationError(
+                    "pad_left needs its width and fill written in place"
+                )
+            if value is None:
+                return None
+            if isinstance(value, (str, int)):
+                return str(value).rjust(width, fill)
+            text = value if isinstance(value.type, String) else cast(value, Unicode)
+            return case(
+                (func.length(text) >= width, text),
+                else_=_TideRight(literal(fill * width).concat(text), literal(width)),
+            )
+        if name in {"year", "month", "day"} and len(arguments) == 1:
+            value = self._scalar(arguments[0], name)
+            return None if value is None else extract(name, value)
+        if name == "add_days" and len(arguments) == 2:
+            day = self._scalar(arguments[0], "add_days")
+            days = self._scalar(arguments[1], "add_days")
+            if day is None or days is None:
+                return None
+            return _TideAddDays(day, days if isinstance(days, ColumnElement) else literal(days))
+        if name == "to_date" and len(arguments) == 1:
+            value = self._scalar(arguments[0], "to_date")
+            return None if value is None else _TideToDate(value)
+        if name == "start_of_week" and len(arguments) == 1:
+            value = self._scalar(arguments[0], "start_of_week")
+            return None if value is None else _TideStartOfWeek(value)
+        if name == "is_empty" and len(arguments) == 1:
+            value = self._scalar(arguments[0], "is_empty")
+            if not isinstance(value, ColumnElement):
+                return true() if value is None or value == "" else false()
+            if isinstance(value.type, String):
+                return or_(value.is_(None), value == "")
+            return value.is_(None)
         if name == "coalesce" and arguments:
             return func.coalesce(
                 *(self._scalar(argument, "coalesce") for argument in arguments)
@@ -512,6 +666,23 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
 
     def _collection_count(self, collection: _CollectionSQL) -> ColumnElement[Any]:
         return self._collection_select(collection, func.count()).scalar_subquery()
+
+
+def _text_part(value: Any) -> ColumnElement[Any]:
+    """One argument of `concat` as text, a missing value reading as empty.
+
+    A number is cast to national characters: `VARCHAR` on SQL Server is
+    the database's code page, and joining it to a name would be the one
+    place a Cyrillic or accented surname could be damaged.
+    """
+
+    if value is None:
+        return literal("")
+    if isinstance(value, (str, int)):
+        return literal(str(value))
+    if isinstance(value.type, String):
+        return func.coalesce(value, "")
+    return func.coalesce(cast(value, Unicode), "")
 
 
 def _attribute_parts(node: ast.Attribute) -> tuple[str, ...]:

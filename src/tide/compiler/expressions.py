@@ -7,16 +7,37 @@ import operator
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Context, Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from types import MappingProxyType
 from typing import Any, Mapping
 
 from tide.model.source import EntitySource
 
-ALLOWED_FUNCTIONS = frozenset(
+SCALAR_FUNCTIONS = frozenset(
+    {
+        "iif",
+        "concat",
+        "pad_left",
+        "year",
+        "month",
+        "day",
+        "add_days",
+        "to_date",
+        "start_of_week",
+        "is_empty",
+    }
+)
+"""Functions of the record's own values: a conditional, a little text
+building, calendar arithmetic. Each has one meaning for the type check
+here, the evaluator below and the SQL translator, which must agree.
+"""
+ALLOWED_FUNCTIONS = SCALAR_FUNCTIONS | frozenset(
     {"round", "coalesce", "min", "max", "today", "length", "sum", "count", "average", "any", "all"}
 )
+_TEXT_PARTS = frozenset({"string", "integer", "null", "unknown"})
+_CALENDAR_VALUES = frozenset({"date", "datetime", "null", "unknown"})
+_DATES = frozenset({"date", "null", "unknown"})
 ALLOWED_COMPARISONS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 PARAMETER_PATTERN = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 POLICY_PARAMETERS: Mapping[str, str] = MappingProxyType({"principal": "string"})
@@ -290,6 +311,8 @@ class _ExpressionValidator(ast.NodeVisitor):
             self.issues.append(ExpressionIssue("TIDE301", "keyword arguments are not supported"))
         name = node.func.id
         argument_types = [self.visit(argument) for argument in node.args]
+        if name in SCALAR_FUNCTIONS:
+            return self._scalar_call(name, node, argument_types)
         if name == "today":
             return "date"
         if name in {"count", "length"}:
@@ -322,6 +345,96 @@ class _ExpressionValidator(ast.NodeVisitor):
         if name == "coalesce":
             return _unify([value for value in argument_types if value != "null"])
         return "unknown"
+
+    def _refuse(self, message: str) -> None:
+        self.issues.append(ExpressionIssue("TIDE306", message))
+
+    def _scalar_call(self, name: str, node: ast.Call, types: list[str]) -> str:
+        """Type one scalar function call, refusing what it cannot answer.
+
+        Refused here rather than at evaluation: an expression that reads
+        well and answers nothing is found by the person who declared it,
+        not by the person looking at a blank column.
+        """
+
+        if name == "iif":
+            if len(types) != 3:
+                self._refuse("iif takes a condition and two answers")
+                return "unknown"
+            if types[0] not in {"boolean", "unknown"}:
+                self._refuse(f"the condition of iif must be boolean, not {types[0]}")
+            answers = {value for value in types[1:] if value not in {"null", "unknown"}}
+            if len(answers) > 1 and not answers <= NUMERIC_TYPES:
+                self._refuse(
+                    "the two answers of iif must have one type, not "
+                    + " and ".join(sorted(answers))
+                )
+            return _unify(types[1:])
+        if name == "concat":
+            if not types:
+                self._refuse("concat needs something to join")
+            for value in types:
+                if value not in _TEXT_PARTS:
+                    self._refuse(
+                        f"concat joins text and whole numbers; a {value} has no "
+                        "one spelling as text"
+                    )
+            return "string"
+        if name == "pad_left":
+            if len(types) not in {2, 3}:
+                self._refuse("pad_left takes a value, a width and optionally a fill character")
+                return "string"
+            if types[0] not in _TEXT_PARTS:
+                self._refuse(f"pad_left pads text and whole numbers, not a {types[0]}")
+            width = node.args[1]
+            if not (
+                isinstance(width, ast.Constant)
+                and isinstance(width.value, int)
+                and not isinstance(width.value, bool)
+                and width.value >= 1
+            ):
+                self._refuse("the width of pad_left must be a whole number written in place")
+            if len(types) == 3:
+                fill = node.args[2]
+                if not (
+                    isinstance(fill, ast.Constant)
+                    and isinstance(fill.value, str)
+                    and len(fill.value) == 1
+                ):
+                    self._refuse("the fill of pad_left must be one character written in place")
+            return "string"
+        if name in {"year", "month", "day"}:
+            if len(types) != 1 or types[0] not in _CALENDAR_VALUES:
+                self._refuse(f"{name} reads one date or datetime")
+            return "integer"
+        if name == "add_days":
+            if len(types) != 2:
+                self._refuse("add_days takes a date and a number of days")
+                return "date"
+            if types[0] == "datetime":
+                self._refuse("add_days moves a date; write to_date(...) around a datetime")
+            elif types[0] not in _DATES:
+                self._refuse(f"add_days moves a date, not a {types[0]}")
+            if types[1] not in {"integer", "unknown"}:
+                self._refuse("add_days counts whole days")
+            return "date"
+        if name == "to_date":
+            if len(types) != 1 or types[0] not in _CALENDAR_VALUES:
+                self._refuse("to_date reads one date or datetime")
+            return "date"
+        if name == "start_of_week":
+            if len(types) != 1:
+                self._refuse("start_of_week reads one date")
+            elif types[0] == "datetime":
+                self._refuse("start_of_week reads a date; write to_date(...) around a datetime")
+            elif types[0] not in _DATES:
+                self._refuse(f"start_of_week reads a date, not a {types[0]}")
+            return "date"
+        if len(types) != 1:
+            self._refuse("is_empty reads one value")
+        elif types[0].startswith("collection["):
+            self._refuse("is_empty reads one value; a collection is counted with count(...)")
+        return "boolean"
 
 
 class _Evaluator(ast.NodeVisitor):
@@ -423,8 +536,15 @@ class _Evaluator(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> Any:
         if not isinstance(node.func, ast.Name) or node.func.id not in ALLOWED_FUNCTIONS:
             raise ValueError("function is not allowed")
-        arguments = [self.visit(argument) for argument in node.args]
         name = node.func.id
+        if name == "iif":
+            # Only the answer given is computed: the reason to write a
+            # conditional is often that the other branch cannot be.
+            condition, then, otherwise = node.args
+            return self.visit(then) if self.visit(condition) else self.visit(otherwise)
+        arguments = [self.visit(argument) for argument in node.args]
+        if name in SCALAR_FUNCTIONS:
+            return _scalar_value(name, arguments)
         if name == "today":
             return self.globals.get("today", date.today())
         if name == "coalesce":
@@ -462,6 +582,39 @@ class _Evaluator(ast.NodeVisitor):
                 return function(values) if values else None
             return function(*arguments)
         raise ValueError(f"unsupported function {name}")
+
+
+def _scalar_value(name: str, arguments: list[Any]) -> Any:
+    """What a scalar function answers for values in hand.
+
+    A value that is not there answers nothing, except where the function
+    exists to ask about exactly that: `concat` reads it as empty text and
+    `is_empty` says yes. The SQL translator gives the same answers.
+    """
+
+    if name == "concat":
+        return "".join("" if value is None else str(value) for value in arguments)
+    value = arguments[0]
+    if name == "is_empty":
+        return value is None or value == ""
+    if value is None:
+        return None
+    if name == "pad_left":
+        fill = arguments[2] if len(arguments) == 3 else " "
+        return str(value).rjust(arguments[1], fill)
+    if name == "year":
+        return value.year
+    if name == "month":
+        return value.month
+    if name == "day":
+        return value.day
+    if name == "to_date":
+        return value.date() if isinstance(value, datetime) else value
+    if name == "add_days":
+        return None if arguments[1] is None else value + timedelta(days=arguments[1])
+    if name == "start_of_week":
+        return value - timedelta(days=value.weekday())
+    raise ValueError(f"unsupported function {name}")
 
 
 def _lookup(value: Any, name: str) -> Any:
