@@ -9,6 +9,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -42,6 +43,8 @@ from tide.services.attachment_store import (
     InMemoryAttachmentRows,
 )
 from tide.services.attachments import AttachmentService, file_fields
+from tide.data.remote_files import HttpRemoteFiles
+from tide.services.remote_files import RemoteFiles, remote_file_fields
 from tide.services.saved_views import (
     InMemorySavedViewRows,
     SavedViewService,
@@ -695,6 +698,16 @@ def _serve_api(arguments: argparse.Namespace) -> int:
         except _AttachmentsNotConfigured as error:
             print(f"API startup failed: {error}", file=sys.stderr)
             return 1
+        try:
+            remote_files, remote_notice = remote_file_store(model, os.environ)
+        except ValueError as error:
+            print(
+                f"API startup failed: {REMOTE_FILES_URL} is not usable: {error}",
+                file=sys.stderr,
+            )
+            return 1
+        if remote_notice:
+            print(remote_notice, file=sys.stderr)
 
         records = RecordsService(
             model,
@@ -734,6 +747,7 @@ def _serve_api(arguments: argparse.Namespace) -> int:
                 authenticator,
                 actions=actions,
                 attachments=attachments,
+                remote_files=remote_files,
                 view_state=view_state,
                 saved_views=saved_views,
                 base_path=arguments.base_path,
@@ -850,6 +864,43 @@ def _serve_api(arguments: argparse.Namespace) -> int:
         return 0
     finally:
         storage.dispose()
+
+
+REMOTE_FILES_URL = "TIDE_REMOTE_FILES_URL"
+REMOTE_FILES_HEADER = "TIDE_REMOTE_FILES_HEADER"
+
+
+def remote_file_store(
+    model: ApplicationModel,
+    environment: Mapping[str, str],
+) -> tuple[RemoteFiles | None, str | None]:
+    """The store this application's remote files are fetched from.
+
+    Named in the environment and nowhere else: the address may carry a
+    webhook's secret path and the header is a credential, and neither
+    belongs in a process list or a shell history.
+
+    An application that declares remote files and was not told where they
+    are still starts -- nothing is lost by reading its records, and its
+    downloads answer that the server was not configured. The second value
+    is the line to say so at startup.
+    """
+
+    declaring = [
+        name for name, entity in model.entities.items() if remote_file_fields(entity)
+    ]
+    if not declaring:
+        return None, None
+    address = environment.get(REMOTE_FILES_URL, "").strip()
+    if not address:
+        return None, (
+            f"{declaring[0]} declares a remote file and {REMOTE_FILES_URL} is "
+            "not set: records are served, their files will not download"
+        )
+    return (
+        HttpRemoteFiles(address, header=environment.get(REMOTE_FILES_HEADER)),
+        None,
+    )
 
 
 class _AttachmentsNotConfigured(Exception):

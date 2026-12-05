@@ -197,6 +197,13 @@ from tide.services.view_state import (
     ViewStateService,
 )
 from tide.services.attachments import AttachmentService, file_fields
+from tide.services.remote_files import (
+    RemoteFiles,
+    RemoteFileUnavailable,
+    is_remote_file,
+    remote_file_fields,
+    remote_file_projection,
+)
 from tide.services.search import GlobalSearchService
 
 
@@ -392,6 +399,7 @@ def build_fastapi_app(
     reports: ReportService | None = None,
     audits: AuditHistoryReader | None = None,
     attachments: AttachmentService | None = None,
+    remote_files: RemoteFiles | None = None,
     view_state: ViewStateService | None = None,
     saved_views: SavedViewService | None = None,
     base_path: str = DEFAULT_BASE_PATH,
@@ -2078,10 +2086,14 @@ def build_fastapi_app(
                 tags=[tag],
                 responses=_documented_errors(400, 401, 403, 404, 413, 422),
             )
+        if (
+            attachments is not None and file_fields(entity)
+        ) or remote_file_fields(entity):
             app.add_api_route(
                 f"{resource_path}/{{{primary_key.name}}}/_files/{{field_name}}",
                 _file_download_endpoint(
                     attachments,
+                    remote_files,
                     records,
                     entity,
                     primary_key,
@@ -2095,7 +2107,14 @@ def build_fastapi_app(
                     f"download{preview.record_models[entity_name].__name__.removesuffix('Record')}File"
                 ),
                 tags=[tag],
-                responses=_documented_errors(400, 401, 403, 404),
+                responses=_documented_errors(
+                    400,
+                    401,
+                    403,
+                    404,
+                    # Only a file another store keeps can fail this way.
+                    *((502,) if remote_file_fields(entity) else ()),
+                ),
             )
 
     generated_openapi = app.openapi
@@ -2853,7 +2872,8 @@ def _file_upload_endpoint(
 
 
 def _file_download_endpoint(
-    attachments: AttachmentService,
+    attachments: AttachmentService | None,
+    remote_files: RemoteFiles | None,
     records: RecordsService,
     entity: NormalizedEntity,
     primary_key: NormalizedField,
@@ -2866,6 +2886,10 @@ def _file_download_endpoint(
     the row policies and the field's own read security, all of which the
     ordinary record read already applies. Asking those questions again here
     would be a second implementation of the answer.
+
+    One address for both kinds of file. Whether the bytes are in TIDE's own
+    store or in one it reaches over HTTP is the field's business, and a
+    caller holding a record has no reason to know.
     """
 
     def download_file(
@@ -2873,13 +2897,20 @@ def _file_download_endpoint(
         context: RequestContext = Depends(context_dependency),
         identity: str = Path(alias=primary_key.name, description="Record identity"),
     ) -> Response:
-        try:
-            attachments.file_field(entity.name, field_name)
-        except ValueError as error:
+        field = entity.fields.get(field_name)
+        remote = field is not None and is_remote_file(field)
+        if (
+            field is None
+            or field.metadata["type"] != "file"
+            or (not remote and attachments is None)
+        ):
             raise HTTPException(
                 status_code=404,
-                detail={"code": "not_found", "message": str(error)},
-            ) from error
+                detail={
+                    "code": "not_found",
+                    "message": f"{entity.name}.{field_name} does not hold a file",
+                },
+            )
         try:
             typed_identity = _coerce_identity(records.model, primary_key, identity)
             values = records.get(entity.name, typed_identity, context)
@@ -2890,11 +2921,16 @@ def _file_download_endpoint(
             raise AuthorizationError(
                 f"field {field_name!r} may not be read"
             )
-        if not isinstance(guid, str):
+        if not isinstance(guid, str) or not guid:
             raise HTTPException(
                 status_code=404,
                 detail={"code": "not_found", "message": "no file is attached"},
             )
+        if remote:
+            return _remote_file_response(
+                remote_files, entity, field, values, context, runtime_logger
+            )
+        assert attachments is not None
         try:
             record, stream = attachments.open_download(guid)
         except (ValueError, AttachmentStoreError) as error:
@@ -2932,6 +2968,72 @@ def _file_download_endpoint(
 
     download_file.__name__ = f"download_{entity.name.replace('.', '_')}_file"
     return download_file
+
+
+def _remote_file_response(
+    remote_files: RemoteFiles | None,
+    entity: NormalizedEntity,
+    field: NormalizedField,
+    values: Mapping[str, Any],
+    context: RequestContext,
+    runtime_logger: logging.Logger,
+) -> Response:
+    """Hand back a file some other store keeps.
+
+    The store is asked before anything is answered, so a store that will
+    not give the file up is a failure with a status rather than a download
+    that stops. It is the store's failure and says so: the record names a
+    file, and telling the caller it has none would be a wrong answer about
+    their data.
+    """
+
+    projection = remote_file_projection(field, values)
+    assert projection is not None
+    if remote_files is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "remote_files_not_configured",
+                "message": "this server was not told where remote files are kept",
+            },
+        )
+    try:
+        stream = remote_files.open(
+            str(projection["identity"]), filename=str(projection["filename"])
+        )
+    except RemoteFileUnavailable as error:
+        log_runtime_event(
+            runtime_logger,
+            logging.WARNING,
+            "records.attachment",
+            channel=context.channel.value,
+            correlation_id=context.correlation_id,
+            operation="download",
+            outcome="unavailable",
+            principal=context.principal.identifier,
+            subject=f"{entity.name}.{field.name}",
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={"code": error.code, "message": str(error)},
+        ) from error
+    log_runtime_event(
+        runtime_logger,
+        logging.INFO,
+        "records.attachment",
+        channel=context.channel.value,
+        correlation_id=context.correlation_id,
+        operation="download",
+        principal=context.principal.identifier,
+        subject=f"{entity.name}.{field.name}",
+    )
+    return StreamingResponse(
+        stream,
+        media_type=str(projection["content_type"]),
+        headers={
+            "Content-Disposition": _content_disposition(str(projection["filename"])),
+        },
+    )
 
 
 def _content_disposition(filename: str) -> str:
@@ -3607,6 +3709,7 @@ def _documented_errors(*statuses: int) -> dict[int, dict[str, Any]]:
         413: "Request body exceeds the configured limit",
         422: "Request validation failed",
         428: "Required mutation precondition is missing",
+        502: "A store this server depends on did not answer",
         503: "Requested optional report format is unavailable",
     }
     return {

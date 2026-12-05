@@ -55,6 +55,7 @@ from tide.runtime import (
 )
 from tide.reporting import ReportService
 from tide.security import PROTECTED
+from tide.services.remote_files import is_remote_file, remote_file_projection
 from tide.tui.table import emphasized, table_cell, table_label
 from tide.services import (
     ActionService,
@@ -1498,6 +1499,10 @@ class TideApp(App[None]):
             return ""
         if field.metadata["type"] == "reference" and field.target_entity:
             return self._reference_display(field.target_entity, value)
+        if is_remote_file(field):
+            # The name, never the key: the row says what the file is called.
+            described = remote_file_projection(field, record)
+            return str(described["filename"]) if described else ""
         if isinstance(value, datetime):
             return value.astimezone().strftime("%d.%m.%Y %H:%M")
         if isinstance(value, date):

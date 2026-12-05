@@ -149,7 +149,8 @@ class TideAttachmentValue(BaseModel):
 
     identity: str
     filename: str
-    size: int
+    # Unknown for a file another store keeps, when the row records no size.
+    size: int | None
     content_type: str
 
 

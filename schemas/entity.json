@@ -806,6 +806,17 @@
           ],
           "default": null
         },
+        "remote": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteFileSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "write": {
           "default": "normal",
           "enum": [
@@ -968,6 +979,51 @@
         "table"
       ],
       "title": "PreviousTableSource",
+      "type": "object"
+    },
+    "RemoteFileSource": {
+      "additionalProperties": false,
+      "description": "A file whose bytes are kept by a store TIDE reaches over HTTP.\n\nThe row already says which object it is. ``key`` names the fields that\nhold that, joined in the order written -- an application that keeps a\ngenerated name and an extension in two columns names both. ``size`` and\n``filename`` say where the row keeps what a person is shown; without\nthem the size is unknown and the file is called by its key.",
+      "properties": {
+        "key": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Key",
+          "type": "array"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "filename": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filename"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "title": "RemoteFileSource",
       "type": "object"
     },
     "RestExposureSource": {

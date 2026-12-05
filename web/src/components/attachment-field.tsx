@@ -185,9 +185,11 @@ export function AttachmentField({
             {attachment.filename}
           </span>
         )}
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {formatSize(attachment.size)}
-        </span>
+        {typeof attachment.size === "number" ? (
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {formatSize(attachment.size)}
+          </span>
+        ) : null}
         {writable && uploadPath ? (
           <Button
             type="button"

@@ -88,6 +88,21 @@ class ComputedSource(SourceModel):
     materialization: Literal["virtual", "stored", "database"] = "virtual"
 
 
+class RemoteFileSource(SourceModel):
+    """A file whose bytes are kept by a store TIDE reaches over HTTP.
+
+    The row already says which object it is. ``key`` names the fields that
+    hold that, joined in the order written -- an application that keeps a
+    generated name and an extension in two columns names both. ``size`` and
+    ``filename`` say where the row keeps what a person is shown; without
+    them the size is unknown and the file is called by its key.
+    """
+
+    key: tuple[str, ...] = Field(min_length=1)
+    size: str | None = Field(default=None, min_length=1)
+    filename: str | None = Field(default=None, min_length=1)
+
+
 FieldType = Literal[
     "string",
     "integer",
@@ -246,6 +261,7 @@ class FieldSource(SourceModel):
     cascade: tuple[Literal["create", "update", "delete"], ...] = ()
     orphan_delete: bool = False
     computed: ComputedSource | None = None
+    remote: RemoteFileSource | None = None
     write: Literal["normal", "action_only", "system"] = "normal"
     immutable_when: str | None = None
     generated_by: str | None = None

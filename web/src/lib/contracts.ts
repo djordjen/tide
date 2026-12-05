@@ -253,7 +253,8 @@ export interface TidePresentationFormField
 export interface TideAttachmentValue {
   identity: string
   filename: string
-  size: number
+  /** Null for a file another store keeps, when the record has no size. */
+  size: number | null
   content_type: string
 }
 

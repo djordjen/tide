@@ -246,4 +246,31 @@ describe("the file field", () => {
       "larger than 10mb",
     )
   })
+
+  it("shows a file another store keeps: a door, no size it was never told, nothing to change", () => {
+    // A remote file is read off the record. Its field is not writable and
+    // has nowhere to upload to, and a row that recorded no size has none.
+    render(
+      <AttachmentField
+        api={{} as TideApi}
+        field={field({ writable: false, upload_path: null, accept: [] })}
+        value={{
+          identity: "2f9c41e1.pdf",
+          filename: "Passport.pdf",
+          size: null,
+          content_type: "application/pdf",
+        }}
+        view={VIEW}
+        identity={7}
+        writable={false}
+      />,
+    )
+
+    expect(
+      screen.getByRole("button", { name: "Download Passport.pdf" }),
+    ).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/null|NaN| B$/)
+    expect(screen.queryByRole("button", { name: /Replace/ })).toBeNull()
+    expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull()
+  })
 })

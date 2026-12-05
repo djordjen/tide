@@ -482,3 +482,68 @@ def test_the_form_says_what_a_picker_may_offer(model: Any) -> None:
         assert scan["upload_path"] == "/api/v1/notes/_files/scan"
 
     asyncio.run(exercise())
+
+
+def _sync_client(app: Any) -> httpx.Client:
+    """An httpx.Client over the ASGI app, for `TideApiClient`."""
+
+    def dispatch(request: httpx.Request) -> httpx.Response:
+        async def send() -> httpx.Response:
+            async with httpx.AsyncClient(
+                base_url="http://127.0.0.1",
+                transport=httpx.ASGITransport(app=app),
+            ) as client:
+                response = await client.request(
+                    request.method,
+                    str(request.url),
+                    headers=request.headers,
+                    content=request.content,
+                )
+                return httpx.Response(
+                    response.status_code,
+                    headers=response.headers,
+                    content=await response.aread(),
+                    request=request,
+                )
+
+        return asyncio.run(send())
+
+    return httpx.Client(
+        base_url="http://127.0.0.1", transport=httpx.MockTransport(dispatch)
+    )
+
+
+def test_the_api_client_reads_a_record_that_holds_a_file(model: Any) -> None:
+    """Over the wire a file is described; to a caller it is still its key.
+
+    The client hands back what the service would have: the key. It used to
+    refuse the whole record as an invalid wire value, so a terminal talking
+    to a server could not open anything with a document on it.
+    """
+
+    from tide.api.client import TideApiClient
+
+    app, _attachments = _app(model)
+
+    async def prepare() -> tuple[str, Any]:
+        async with _client(app) as client:
+            staged = await client.post(
+                "/api/v1/notes/_files/scan",
+                headers=_upload_headers(),
+                content=PDF,
+            )
+            created = await client.post(
+                "/api/v1/notes",
+                headers=_authorization(),
+                json={"title": "a note", "scan": staged.json()["identity"]},
+            )
+            return staged.json()["identity"], created.json()["id"]
+
+    guid, identity = asyncio.run(prepare())
+
+    with _sync_client(app) as transport:
+        client = TideApiClient(model, "http://127.0.0.1", TOKEN, http_client=transport)
+        client.connect()
+        record = client.get_record("docs.Note", identity)
+
+    assert record.values["scan"] == guid

@@ -1317,8 +1317,14 @@ def _decode_field(
         raise TypeError
     if field_type in {"string", "choice"} and not isinstance(value, str):
         raise TypeError
-    if field_type == "file" and not isinstance(value, str):
-        raise TypeError
+    if field_type == "file":
+        # A record describes its file -- name, size, kind -- and a draft
+        # names it by key. A caller of this client holds what a caller of
+        # the service holds: the key.
+        if isinstance(value, Mapping) and isinstance(value.get("identity"), str):
+            return value["identity"]
+        if not isinstance(value, str):
+            raise TypeError
     return value
 
 

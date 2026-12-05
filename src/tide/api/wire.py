@@ -11,6 +11,7 @@ from tide.api.contracts import TideAuditEvent, TideAuditFieldChange
 from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
 from tide.security import PROTECTED
 from tide.temporal import parse_duration, parse_time
+from tide.services.remote_files import is_remote_file, remote_file_projection
 from tide.services import (
     ActionAuditEvent,
     NO_REFERENCE_DISPLAYS,
@@ -55,6 +56,9 @@ def wire_record(
                 wire_record(model, target, child, displays, attachments)
                 for child in (value or ())
             ]
+        elif is_remote_file(field):
+            # Described by the row itself: there is no attachment to ask.
+            result[field_name] = remote_file_projection(field, values)
         elif field.metadata["type"] == "file":
             projection = attachments.get(value) if isinstance(value, str) else None
             result[field_name] = dict(projection) if projection else None

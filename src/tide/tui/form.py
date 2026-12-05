@@ -56,6 +56,7 @@ from tide.presentation import (
 from tide.runtime import RequestContext, TideRuntimeError, ValidationFailed
 from tide.runtime.errors import ValidationIssue
 from tide.security import PROTECTED
+from tide.services.remote_files import is_remote_file, remote_file_projection
 from tide.tui.table import table_cell, table_label
 from tide.services import ActionService, RecordsService
 from tide.sessions import RecordConflict, RecordSession, SessionState, compare_record_conflict
@@ -1334,6 +1335,15 @@ class RecordEditScreen(Screen[Any]):
             except TideRuntimeError:
                 return "Protected"
             return _record_title(self.model.entity(field.target_entity), related)
+        if is_remote_file(field):
+            # Described by the record itself, where this is its own field;
+            # a line in a collection is shown as holding one.
+            described = (
+                remote_file_projection(field, self.session.values)
+                if self.entity.fields.get(field.name) is field
+                else None
+            )
+            return str(described["filename"]) if described else "Attached"
         if field.metadata["type"] == "file":
             # The name, never the key: a 36-character uuid on the screen
             # teaches whoever reads it that the key is the thing, and it is

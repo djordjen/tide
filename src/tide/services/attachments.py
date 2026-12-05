@@ -35,6 +35,7 @@ from tide.services.attachment_store import (
     AttachmentRecord,
     AttachmentRows,
 )
+from tide.services.remote_files import is_remote_file
 
 DEFAULT_GRACE = timedelta(hours=24)
 
@@ -143,7 +144,7 @@ class AttachmentService:
         if field_name not in entity.fields:
             raise ValueError(f"{entity_name} has no field {field_name!r}")
         field = entity.field(field_name)
-        if field.metadata["type"] != "file":
+        if field.metadata["type"] != "file" or is_remote_file(field):
             raise ValueError(f"{entity_name}.{field_name} does not hold a file")
         return field
 
@@ -185,7 +186,7 @@ class AttachmentService:
         def walk(current: Any, row: Mapping[str, Any]) -> None:
             for name, field in current.fields.items():
                 kind = field.metadata["type"]
-                if kind == "file":
+                if kind == "file" and not is_remote_file(field):
                     value = row.get(name)
                     if isinstance(value, str):
                         guids.append(value)
@@ -298,12 +299,16 @@ class AttachmentService:
 
 
 def file_fields(entity: Any) -> tuple[str, ...]:
-    """The names of an entity's file fields, in declaration order."""
+    """The file fields whose bytes TIDE keeps, in declaration order.
+
+    A remote file field is not one of them: nothing is staged, claimed,
+    released or swept for a file some other store holds.
+    """
 
     return tuple(
         name
         for name, field in entity.fields.items()
-        if field.metadata["type"] == "file"
+        if field.metadata["type"] == "file" and not is_remote_file(field)
     )
 
 

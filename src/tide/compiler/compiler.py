@@ -39,6 +39,7 @@ from tide.model.source import (
     SOFT_DELETE_MARKER_TYPES,
     SUMMARIZABLE_FIELD_TYPES,
     ActionSource,
+    ComputedSource,
     EntitySource,
     FieldSource,
     FormatsSource,
@@ -140,6 +141,7 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
             presets[name] = preset
             preset_documents[name] = document
 
+    entities = _apply_remote_files(entities, entity_documents, diagnostics)
     entities = _apply_transitions(entities, entity_documents, diagnostics)
 
     dependency_map: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -734,6 +736,80 @@ def _state_predicate(field_name: str, states: Iterable[str]) -> str:
     return " or ".join(f"{field_name} == {state!r}" for state in sorted(states))
 
 
+REMOTE_KEY_TYPES = frozenset({"string"})
+REMOTE_NAME_TYPES = frozenset({"string"})
+
+
+def _apply_remote_files(
+    entities: dict[str, EntitySource],
+    documents: Mapping[str, SourceDocument],
+    diagnostics: list[Diagnostic],
+) -> dict[str, EntitySource]:
+    """Give each remote file field the value it is worked out from.
+
+    A remote file has no column: the row says which object it is in fields
+    of its own, and the field's value is those joined -- or nothing, when
+    any of them is empty, which is how a row says it has no file. Deriving
+    that as an ordinary virtual computed field, before anything is checked,
+    is what keeps it out of the table, out of every write and out of a
+    sort without one of those places having to know remote files exist.
+
+    A declaration that names the wrong fields is left alone here and
+    refused by `_validate_file_fields`, in its own words rather than as a
+    complaint about an expression the author never wrote.
+    """
+
+    result: dict[str, EntitySource] = {}
+    for entity_name, entity in entities.items():
+        fields = dict(entity.fields)
+        for field_name, field in entity.fields.items():
+            if field.remote is None or field.type != "file":
+                continue
+            if field.computed is not None:
+                _add(
+                    diagnostics,
+                    "TIDE289",
+                    "a file field may not declare computed",
+                    documents[entity_name],
+                    ("fields", field_name),
+                )
+                continue
+            if any(
+                _remote_key_problem(entity, field_name, name) is not None
+                for name in field.remote.key
+            ):
+                continue
+            parts = field.remote.key
+            empty = " or ".join(f"is_empty({name})" for name in parts)
+            fields[field_name] = field.model_copy(
+                update={
+                    "computed": ComputedSource(
+                        expression=f"iif({empty}, null, concat({', '.join(parts)}))"
+                    )
+                }
+            )
+        result[entity_name] = entity.model_copy(update={"fields": fields})
+    return result
+
+
+def _remote_key_problem(
+    entity: EntitySource, field_name: str, name: str
+) -> str | None:
+    """Why ``name`` cannot hold part of a remote file's key, or None."""
+
+    part = entity.fields.get(name)
+    if part is None:
+        return f"remote.key names no field {name!r}"
+    if part.type not in REMOTE_KEY_TYPES or name == field_name:
+        return f"remote.key field {name!r} must be text, not a {part.type}"
+    if not _is_persisted_field(part):
+        return (
+            f"remote.key field {name!r} is not stored: the key is read from "
+            "the row's own columns"
+        )
+    return None
+
+
 def _apply_transitions(
     entities: dict[str, EntitySource],
     documents: Mapping[str, SourceDocument],
@@ -1055,9 +1131,19 @@ def _validate_file_fields(
                     document,
                     ("fields", field_name),
                 )
+            if field.remote is not None:
+                _add(
+                    diagnostics,
+                    "TIDE299",
+                    "remote belongs to file fields alone",
+                    document,
+                    ("fields", field_name, "remote"),
+                )
             continue
 
-        if database_mode == "legacy":
+        if field.remote is not None:
+            _validate_remote_file(entity, field_name, field, document, diagnostics)
+        elif database_mode == "legacy":
             _add(
                 diagnostics,
                 "TIDE290",
@@ -1067,7 +1153,9 @@ def _validate_file_fields(
                 ("fields", field_name),
             )
 
-        if field.max_size is None:
+        if field.remote is not None:
+            pass
+        elif field.max_size is None:
             _add(
                 diagnostics,
                 "TIDE287",
@@ -1095,7 +1183,9 @@ def _validate_file_fields(
             ("default_factory", field.default_factory is not None),
             ("server_default", field.server_default is not None),
             ("edit_mask", field.edit_mask is not None),
-            ("computed", field.computed is not None),
+            # A remote file's value is derived for it, and an author who
+            # wrote one as well was told so where it was derived.
+            ("computed", field.computed is not None and field.remote is None),
             ("format", field.format is not None),
             ("length", field.length is not None),
         ):
@@ -1107,6 +1197,71 @@ def _validate_file_fields(
                     document,
                     ("fields", field_name),
                 )
+
+
+def _validate_remote_file(
+    entity: EntitySource,
+    field_name: str,
+    field: FieldSource,
+    document: SourceDocument,
+    diagnostics: list[Diagnostic],
+) -> None:
+    """What a remote file field may name, and what it may not say at all.
+
+    Nothing uploads through one yet, so a bound on what may be uploaded
+    would be read by nothing; it is refused rather than left to look like a
+    working limit.
+    """
+
+    remote = field.remote
+    assert remote is not None
+    for label, declared in (
+        ("max_size", field.max_size is not None),
+        ("accept", bool(field.accept)),
+        ("required", field.required),
+        ("column", field.column is not None),
+        ("immutable_when", field.immutable_when is not None),
+    ):
+        if declared:
+            _add(
+                diagnostics,
+                "TIDE299",
+                f"a remote file field may not declare {label}: nothing is "
+                "uploaded through it, and its value is read from the fields "
+                "that hold its key",
+                document,
+                ("fields", field_name, label),
+            )
+
+    problems = [
+        _remote_key_problem(entity, field_name, name) for name in remote.key
+    ]
+    if remote.size is not None:
+        size = entity.fields.get(remote.size)
+        if size is None:
+            problems.append(f"remote.size names no field {remote.size!r}")
+        elif size.type != "integer" or not _is_persisted_field(size):
+            problems.append(
+                f"remote.size field {remote.size!r} must be a stored whole number"
+            )
+    if remote.filename is not None:
+        name = entity.fields.get(remote.filename)
+        if name is None:
+            problems.append(f"remote.filename names no field {remote.filename!r}")
+        elif name.type not in REMOTE_NAME_TYPES or remote.filename == field_name:
+            problems.append(
+                f"remote.filename field {remote.filename!r} must be text, "
+                f"not a {name.type}"
+            )
+    for problem in problems:
+        if problem is not None:
+            _add(
+                diagnostics,
+                "TIDE298",
+                problem,
+                document,
+                ("fields", field_name, "remote"),
+            )
 
 
 def _validate_entities(
@@ -1548,7 +1703,8 @@ def _validate_entities(
                     document,
                     (*field_path, "computed", "expression"),
                     diagnostics,
-                    expected_type=field.type,
+                    # A remote file's derived value is its key: text.
+                    expected_type="string" if field.remote is not None else field.type,
                 )
                 dependencies[(entity_name, field_name)] = result.dependencies
             if field.immutable_when:
