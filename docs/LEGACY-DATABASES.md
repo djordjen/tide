@@ -400,6 +400,35 @@ with `CREATE`, `ALTER`, `DROP`, `INSERT`, `UPDATE` or `DELETE`. It also refuses
 to overwrite files a previous run produced, so a second inspection cannot
 discard hand edits.
 
+## Rows the owning application deleted
+
+DevExpress XPO never removes a row: it writes a random integer into a
+`GCRecord` column and filters on it in every query. Mapped as an ordinary
+integer, that column would make every deleted row look live.
+
+`tide db inspect` recognises the convention -- a nullable integer column named
+`GCRecord` -- and proposes the entity with
+[`soft_delete`](APPLICATION-MODEL.md#soft-delete) declared and the column as
+a `readonly` system field:
+
+```yaml
+entity: legacy.Equipment
+storage: {table: Equipment}
+soft_delete: {field: gc_record}
+fields:
+  gc_record: {type: integer, column: GCRecord, readonly: true, write: system}
+```
+
+Deleted rows are then absent from the first browse, and a TIDE delete writes
+the marker the way XPO does instead of removing the row. Only this exact
+convention is recognised; a schema that marks deletion another way
+(`IsDeleted`, `Deleted`) gets the declaration by hand, which is one line.
+
+One difference from XPO to know before enabling deletes: the inspector
+proposes every reference as `on_delete: restrict`, so TIDE refuses to delete
+a row that live rows still point at, where XPO would mark it and leave the
+references standing. Loosen the references you mean to.
+
 ## Vendor types
 
 Two SQL Server spellings are mapped rather than treated as foreign:

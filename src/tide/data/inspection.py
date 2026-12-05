@@ -105,6 +105,7 @@ class InspectedEntity:
     display: str
     fields: tuple[tuple[str, str], ...]
     references: tuple[tuple[str, str], ...] = ()
+    soft_delete: str | None = None
 
     def document(
         self,
@@ -121,6 +122,8 @@ class InspectedEntity:
             storage,
             f"display: {self.display}",
         ]
+        if self.soft_delete is not None:
+            lines.append(f"soft_delete: {{field: {self.soft_delete}}}")
         if permissions is not None:
             lines.extend(
                 [
@@ -162,6 +165,8 @@ class InspectedEntity:
             for name, declaration in self.fields
             if declaration.startswith("{type: integer")
             and "primary_key" not in declaration
+            # The deletion marker is a system column, not an enumeration.
+            and name != self.soft_delete
         )
         if not candidates:
             return ()
@@ -232,6 +237,7 @@ class _EntityPlan:
     table: str
     key_name: str
     fields: tuple[_FieldPlan, ...]
+    soft_delete: str | None = None
 
 
 def inspect_schema(
@@ -360,12 +366,24 @@ def _plan_entity(
 
     fields: list[_FieldPlan] = []
     used: set[str] = set()
+    soft_delete: str | None = None
     for column in inspector.get_columns(table, schema=schema):
         physical = str(column["name"])
         name = _field_name(physical, used)
         is_key = physical in key_columns
         reference = None if is_key else references.get(physical)
         declaration = _scalar_declaration(column, physical, is_key)
+        if (
+            declaration is not None
+            and reference is None
+            and _is_xpo_deletion_marker(column, physical, is_key)
+        ):
+            # XPO's deferred deletion: adopted as the declaration, so the
+            # proposal excludes deleted rows from its first browse. Only
+            # this exact convention is recognised -- any other marker is
+            # the reviewer's to declare, not the inspector's to guess.
+            soft_delete = name
+            declaration = declaration[:-1] + ", readonly: true, write: system}"
         if declaration is None and reference is None:
             skipped.append(
                 SkippedObject(
@@ -401,6 +419,7 @@ def _plan_entity(
             table=table,
             key_name=key_name,
             fields=tuple(fields),
+            soft_delete=soft_delete,
         ),
         skipped,
     )
@@ -458,8 +477,20 @@ def _render_entity(
             display=_display_field(fields, plan.key_name),
             fields=tuple(fields),
             references=tuple(references),
+            soft_delete=plan.soft_delete,
         ),
         demoted,
+    )
+
+
+def _is_xpo_deletion_marker(column: Any, physical: str, is_key: bool) -> bool:
+    """Whether a column is XPO's `GCRecord`: a nullable integer of that name."""
+
+    return (
+        not is_key
+        and physical.lower() == "gcrecord"
+        and bool(column.get("nullable", True))
+        and isinstance(_as_comparable(column["type"]), Integer)
     )
 
 

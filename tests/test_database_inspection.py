@@ -835,3 +835,51 @@ def test_an_empty_schema_is_a_failure_not_an_empty_project(tmp_path: Path) -> No
         assert main(["db", "inspect", "--database-env", "TIDE_EMPTY_URL"]) == 1
     finally:
         del os.environ["TIDE_EMPTY_URL"]
+
+
+def test_an_xpo_deletion_marker_is_adopted_as_soft_delete(
+    pascal_url: str, tmp_path: Path
+) -> None:
+    """`GCRecord` is how XPO says a row is deleted, so a proposal that maps
+    it as an ordinary integer shows deleted rows as live everywhere. Adopted
+    as the declaration, the generated project excludes them from the first
+    browse -- checked against the database, not against the YAML."""
+
+    engine = create_engine(pascal_url)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO Equipment (OID, SerialNo, GCRecord) VALUES "
+            "(1, 'LIVE-1', NULL), (2, 'GONE-2', 918273645)"
+        )
+    engine.dispose()
+
+    proposal = inspect_schema(pascal_url)
+    equipment = next(
+        entity for entity in proposal.entities if entity.table == "Equipment"
+    )
+    document = equipment.document()
+    assert "soft_delete: {field: gc_record}" in document
+    declaration = dict(equipment.fields)["gc_record"]
+    assert "readonly: true" in declaration and "write: system" in declaration
+    # The marker is not an enumeration waiting to be captioned.
+    assert "gc_record" not in "\n".join(equipment.value_map_stub)
+
+    from tide.data import QuerySpec
+    from tide.runtime import Channel, Principal, RequestContext
+    from tide.services import RecordsService
+
+    model = _compiled(proposal, tmp_path, runnable=True)
+    repository = SQLAlchemyRepository(model, pascal_url)
+    repository.validate_schema()
+    records = RecordsService(model, repository)
+    context = RequestContext(
+        Principal("tests:inspector", roles=frozenset({"operator"})),
+        channel=Channel.REST,
+    )
+    serials = [
+        record["serial_no"]
+        for record in records.query(equipment.name, QuerySpec(), context)
+    ]
+    repository.dispose()
+
+    assert serials == ["LIVE-1"]
