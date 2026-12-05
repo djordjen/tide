@@ -45,10 +45,13 @@ Comparison:  == != < <= > >=
 Logical:     and or not
 Values:      null true false
 Functions:   round coalesce min max today length
+             iif concat pad_left is_empty
+             year month day add_days to_date start_of_week
 Aggregates:  sum count average any all
 ```
 
-Function calls are allow-listed. Attribute paths may traverse declared model
+Function calls are allow-listed; the second and third rows are described under
+[Scalar functions](#scalar-functions). Attribute paths may traverse declared model
 relationships but cannot call arbitrary Python methods. Comparison operators
 outside the vocabulary, such as membership `in` and identity `is`, are
 rejected at compile time with `TIDE308`.
@@ -61,6 +64,92 @@ evaluating to nothing at runtime. A parameter is bound at evaluation, never
 spliced into the expression text: the Python evaluator receives it as a value
 and the SQLAlchemy translator emits a bound parameter, so no caller-derived
 string ever reaches a parsed expression or generated SQL.
+
+## Scalar functions
+
+A calculated name, a period column, a "last seven days" filter: these need a
+conditional, a little text building and some calendar arithmetic. Each
+function below means the same thing to the compiler's type check, to the
+Python evaluator that serves a record in hand, and to the SQL a query is
+translated to, on SQLite and SQL Server alike.
+
+| Function | Answers |
+| --- | --- |
+| `iif(condition, then, otherwise)` | `then` when the condition holds, `otherwise` when it does not or is unknown. Only the answer given is computed, so `iif(count == 0, 0, total / count)` is safe. The two answers must have one type. |
+| `concat(a, b, ...)` | The parts joined as text. Parts are text or whole numbers; a missing part reads as empty, so a missing surname does not blank the whole name. |
+| `pad_left(value, width, fill)` | The text or whole number, padded on the left to `width` characters with `fill` (one character, a space when omitted). Never shortened. `width` and `fill` are written in place, not computed. |
+| `is_empty(value)` | True when the value is missing, or is text with nothing in it. |
+| `year(d)`, `month(d)`, `day(d)` | That part of a date or datetime, as a whole number. |
+| `add_days(date, days)` | The date that many days later; a negative number goes back. |
+| `to_date(value)` | The calendar day of a datetime (a date is returned as it is). |
+| `start_of_week(date)` | The Monday on or before the date. |
+
+```yaml
+full_name:
+  type: string
+  computed:
+    expression: "concat(last_name, iif(is_empty(last_name), '', ' '), first_name)"
+    materialization: virtual
+period:
+  type: string
+  computed:
+    expression: "concat(year(course_date), '-', pad_left(month(course_date), 2, '0'))"
+    materialization: virtual
+```
+
+```yaml
+# security: an entry may be corrected during the week it was made
+- id: this_weeks_entries
+  entity: training.Presence
+  operations: [update]
+  criteria: "to_date(entered_at) >= start_of_week(today())"
+```
+
+Rules that are deliberate:
+
+- **A missing value answers nothing.** Every function but `concat`, `is_empty`
+  and `iif` returns null for a null input, in Python and in SQL.
+- **Calendar arithmetic is on dates.** `add_days` and `start_of_week` refuse a
+  datetime and say to write `to_date(...)` around it; comparing a date with a
+  datetime is already refused (`TIDE306`). There is no `now()`: what "now"
+  means for a datetime column another application wrote in local time is not
+  yet one thing across adapters.
+- **`concat` does not format.** A decimal or a date has more than one spelling
+  as text, and the Python and SQL spellings would differ, so they are refused
+  rather than joined differently in a record and in a filter.
+- **A week starts on Monday**, whatever the database session's settings say.
+- A call a function cannot answer -- wrong type, wrong number of arguments, a
+  computed width -- is refused at compile time with `TIDE306`; a name outside
+  the vocabulary with `TIDE302`.
+
+A virtual computed field built from these functions carries its value on every
+record but is still not sortable or filterable (see below); a row policy, a
+lookup filter, a validation rule and an appearance rule may use them freely.
+A view's named filter is still a list of direct field comparisons, so it
+cannot call a function yet.
+
+### Coming from XAF criteria
+
+| XAF / XPO criteria | TIDE |
+| --- | --- |
+| `Iif(c, a, b)` | `iif(c, a, b)` |
+| `IsNull(x)` | `x == null` |
+| `IsNull(x, y)` | `coalesce(x, y)` |
+| `IsNullOrEmpty(x)` | `is_empty(x)` |
+| `Concat(a, b)` | `concat(a, b)` |
+| `ToStr(n)` inside a concatenation | the number itself: `concat` and `pad_left` take whole numbers |
+| `PadLeft(s, n, c)` | `pad_left(s, n, c)` |
+| `GetYear(d)`, `GetMonth(d)`, `GetDay(d)` | `year(d)`, `month(d)`, `day(d)` |
+| `GetDate(d)` | `to_date(d)` |
+| `AddDays(d, n)` | `add_days(d, n)` |
+| `LocalDateTimeToday()`, `Today()` | `today()` |
+| `LocalDateTimeThisWeek()` | `start_of_week(today())` |
+| `LocalDateTimeLastWeek()` | `add_days(start_of_week(today()), -7)` |
+| `DateDiffYear(a, b)` | `year(b) - year(a)` (XPO counts year boundaries too) |
+| `DateDiffMonth(a, b)` | `(year(b) - year(a)) * 12 + month(b) - month(a)` |
+| `ToDecimal(x)` | not needed: whole numbers and decimals mix |
+| `Collection.Count`, `Collection.Sum(x)` | `count(collection)`, `sum(collection.x)` |
+| `Collection[criteria].Count()` | not yet: an aggregate takes the whole collection |
 
 ## Numeric semantics
 
