@@ -13,6 +13,17 @@ const root = path.dirname(fileURLToPath(import.meta.url))
 const basePath = process.env.VITE_TIDE_BASE_PATH ?? "/api/v1"
 const apiTarget = process.env.VITE_TIDE_API_TARGET ?? "http://127.0.0.1:8000"
 
+// Node 25 and later put a `localStorage` of their own on the global object --
+// unusable without `--localstorage-file` -- and it shadows jsdom's, so every
+// suite that touches storage crashed in `localStorage.clear()`. The test
+// workers turn Node's off. A Node that predates the flag has nothing to turn
+// off and would refuse it, so it is passed only where it exists.
+const testWorkerFlags = process.allowedNodeEnvironmentFlags.has(
+  "--experimental-webstorage",
+)
+  ? ["--no-experimental-webstorage"]
+  : []
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -56,5 +67,9 @@ export default defineConfig({
     // the pool costs a little total time and buys back the headroom.
     maxWorkers: 4,
     minWorkers: 1,
+    poolOptions: {
+      forks: { execArgv: testWorkerFlags },
+      threads: { execArgv: testWorkerFlags },
+    },
   },
 })
