@@ -15,6 +15,7 @@ import httpx
 import pytest
 import uvicorn
 
+from invoicing_variants import line_rules_project
 import tide.api.server as api_server
 from tide import compile_project
 from tide.api.auth import OidcJwtAuthenticator
@@ -1172,6 +1173,55 @@ def test_presentation_manifest_filters_field_protected_controls() -> None:
             for row in section["rows"]
             for field_name in row
         }
+
+    asyncio.run(exercise())
+
+
+def test_manifest_line_editors_follow_the_one_writability_rule(
+    tmp_path: Path,
+) -> None:
+    """The web's line editors: the rule the terminal's now read too.
+
+    A price the clerk's field policy withholds, the line's own key and its
+    owning invoice are columns of the grid and never editors; a calculated
+    amount is a column and never an editor.
+    """
+
+    app = _app(
+        "sales_clerk", model=compile_project(line_rules_project(tmp_path))
+    )
+
+    async def exercise() -> None:
+        async with _client(app) as client:
+            response = await client.get(
+                "/api/v1/_tide/presentation",
+                headers=_authorization(),
+            )
+
+        assert response.status_code == 200
+        form = response.json()["forms"]["sales.Invoice.edit"]
+        lines = next(
+            section
+            for section in form["sections"]
+            if section["kind"] == "collection" and section["name"] == "lines"
+        )
+        assert [column["name"] for column in lines["columns"]] == [
+            "line_number",
+            "product",
+            "description",
+            "quantity",
+            "unit_price",
+            "total",
+            "amount",
+            "id",
+            "invoice",
+        ]
+        assert list(lines["fields"]) == [
+            "line_number",
+            "product",
+            "quantity",
+            "description",
+        ]
 
     asyncio.run(exercise())
 

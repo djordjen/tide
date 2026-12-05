@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, inspect
 from textual.pilot import Pilot
 from textual.widgets import Button, DataTable, Input, Select, Static, TabbedContent
 
+from invoicing_variants import line_rules_project
 from textual_support import wait_until
 from tide import compile_project
 from tide.cli import main
@@ -1811,6 +1812,77 @@ def test_textual_form_shows_a_calculated_field_and_never_edits_it() -> None:
             due = screen.query_one("#value-due_date", Static)
             assert due.has_class("readonly-value")
             assert str(due.content) == "02.08.2026"
+
+    asyncio.run(exercise())
+
+
+def test_textual_line_editors_follow_the_one_writability_rule(
+    tmp_path: Path,
+) -> None:
+    """A line offers an editor only for what the web would let it set.
+
+    The record form reads the one rule (`field_is_writable` and the field
+    policies); the line editors kept a shorter copy that knew computed and
+    readonly fields only. So a clerk the policy keeps off the price got a
+    price editor, and a line listing its key or its invoice offered both for
+    editing -- each one a change Save would refuse or should never carry.
+    """
+
+    app = _demo_app(page_size=3, project=line_rules_project(tmp_path))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.open_record(2)
+            await _wait_until(
+                pilot,
+                lambda: isinstance(app.screen, RecordEditScreen)
+                and app.screen.query_one(
+                    "#collection-records-lines", DataTable
+                ).row_count
+                == 1,
+            )
+            screen = app.screen
+            assert isinstance(screen, RecordEditScreen)
+            assert screen.query("#line-lines--quantity")
+            assert screen.query("#line-lines--description")
+            for withheld in ("unit_price", "id", "invoice", "amount", "total"):
+                assert not screen.query(f"#line-lines--{withheld}"), withheld
+
+    asyncio.run(exercise())
+
+
+def test_textual_line_grid_shows_a_calculated_line_value(tmp_path: Path) -> None:
+    """A calculated line value is in the grid, not a blank column.
+
+    The session holds the stored lines, and a virtual field has no column,
+    so the grid showed nothing under Amount. The form now takes the value
+    from the record it already projects, the way the record's own calculated
+    fields arrive. `amount` is declared with `total`'s expression, so the
+    two cells must agree.
+    """
+
+    app = _demo_app(page_size=3, project=line_rules_project(tmp_path))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(160, 40)) as pilot:
+            await pilot.pause()
+            app.open_record(2)
+            await _wait_until(
+                pilot,
+                lambda: isinstance(app.screen, RecordEditScreen)
+                and app.screen.query_one(
+                    "#collection-records-lines", DataTable
+                ).row_count
+                == 1,
+            )
+            screen = app.screen
+            assert isinstance(screen, RecordEditScreen)
+            table = screen.query_one("#collection-records-lines", DataTable)
+            total = str(table.get_cell("line-0", "total"))
+            amount = str(table.get_cell("line-0", "amount"))
+            assert total.strip()
+            assert amount == total
 
     asyncio.run(exercise())
 

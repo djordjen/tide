@@ -217,3 +217,21 @@ def field_is_writable(field: NormalizedField, mode: str) -> bool:
         required_cascade = "create" if mode in {"create", "nested"} else "update"
         return required_cascade in metadata.get("cascade", ())
     return True
+
+
+def line_field_is_editable(field: NormalizedField, *, inverse: str | None) -> bool:
+    """Return whether a line of an owned collection offers an editor for a field.
+
+    The web's line editors and the terminal's both read this, beside the
+    field policies each checks for its principal. It is `field_is_writable`
+    as a person editing a line meets it: the line's key is the server's to
+    assign, its reference back to the owner (``inverse``) is the owner's, and
+    a collection inside a line is a section of its own, never a value typed
+    into the line.
+    """
+
+    return (
+        field.name != inverse
+        and field.metadata["type"] != "collection"
+        and field_is_writable(field, "update")
+    )

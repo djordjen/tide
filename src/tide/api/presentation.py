@@ -39,6 +39,7 @@ from tide.compiler.normalized import (
     NormalizedEntity,
     NormalizedField,
     ResolvedView,
+    line_field_is_editable,
 )
 from tide.presentation import (
     application_navigation,
@@ -484,12 +485,7 @@ def _form_contract(
             name
             for name in target_readable & target_writable
             if name in target.fields
-            and name != inverse
-            and not target.field(name).metadata.get("primary_key")
-            and not target.field(name).metadata.get("computed")
-            and not target.field(name).metadata.get("readonly")
-            and target.field(name).metadata.get("write", "normal") == "normal"
-            and target.field(name).metadata["type"] != "collection"
+            and line_field_is_editable(target.field(name), inverse=inverse)
         )
         editor_fields: dict[str, TidePresentationFormField] = {}
         editor_groups: list[TidePresentationFormGroup] = []

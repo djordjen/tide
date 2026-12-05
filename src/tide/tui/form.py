@@ -37,6 +37,7 @@ from tide.compiler.normalized import (
     NormalizedField,
     ResolvedView,
     field_is_writable,
+    line_field_is_editable,
 )
 from tide.data import QuerySpec
 from tide.presentation import (
@@ -190,6 +191,9 @@ class _CollectionPane:
     protected: bool
     selected: int | None = None
     editors: dict[str, Editor] = dataclass_field(default_factory=dict)
+    # The virtual calculated values of the stored lines, by line key: they
+    # have no column, so the session's lines never carry them.
+    calculated: dict[Any, dict[str, Any]] = dataclass_field(default_factory=dict)
 
     @property
     def table_id(self) -> str:
@@ -431,6 +435,7 @@ class RecordEditScreen(Screen[Any]):
             self.entity,
             self.layout_sections,
             session,
+            editable_line_field=self._line_field_is_editable,
         )
         self._active_collection: str | None = next(iter(self.collections), None)
         # Reference caches are keyed by the target entity, not the field name:
@@ -442,7 +447,10 @@ class RecordEditScreen(Screen[Any]):
         self._editors: dict[str, Editor] = {}
         self._pending_conflict: RecordConflict | None = None
         self._pending_conflict_draft: dict[str, Any] | None = None
+        self._projected: Mapping[str, Any] | None = None
         self._calculated = self._calculated_values()
+        for pane in self.collections.values():
+            pane.calculated = self._calculated_line_values(pane)
         self._load_reference_options()
         self.title = model.name
         entity_label = _record_label(self.entity)
@@ -1078,7 +1086,7 @@ class RecordEditScreen(Screen[Any]):
                         pane.entity.field(field_name),
                         self._format_value(
                             pane.entity.field(field_name),
-                            line.get(field_name),
+                            self._line_value(pane, line, field_name),
                         ),
                         self.model.formats,
                     )
@@ -1334,18 +1342,81 @@ class RecordEditScreen(Screen[Any]):
         missing = [
             name
             for name in self.scalar_fields
-            if (self.entity.field(name).metadata.get("computed") or {}).get(
-                "materialization"
-            )
-            == "virtual"
+            if _is_virtual_calculated(self.entity.field(name))
             and name not in self.session.values
         ]
         if not missing:
             return {}
-        projected = self.records.get(
-            self.entity.name, self.session.identity, self.context
-        )
+        projected = self._projected_record()
         return {name: projected.get(name) for name in missing}
+
+    def _calculated_line_values(
+        self, pane: _CollectionPane
+    ) -> dict[Any, dict[str, Any]]:
+        """Return the virtual calculated values of a pane's stored lines.
+
+        The same gap as the record's own, one level down: the grid shows a
+        column the stored lines do not hold. They come from the one projected
+        read, keyed by line, and stay out of the lines themselves -- what Save
+        sends. A line added or changed here shows the server's answer for it
+        until Save, as the record's calculated fields do.
+        """
+
+        if self.session.is_new or pane.protected:
+            return {}
+        missing = [
+            name
+            for name in pane.line_fields
+            if _is_virtual_calculated(pane.entity.field(name))
+            and any(name not in line for line in pane.lines)
+        ]
+        if not missing:
+            return {}
+        lines = self._projected_record().get(pane.name)
+        if not isinstance(lines, (list, tuple)):
+            return {}
+        key = _primary_key(pane.entity)
+        return {
+            line[key]: {name: line.get(name) for name in missing}
+            for line in lines
+            if isinstance(line, Mapping) and line.get(key) not in {None, PROTECTED}
+        }
+
+    def _projected_record(self) -> Mapping[str, Any]:
+        """Read the record as its surfaces show it, once per form."""
+
+        if self._projected is None:
+            self._projected = self.records.get(
+                self.entity.name, self.session.identity, self.context
+            )
+        return self._projected
+
+    def _line_value(
+        self, pane: _CollectionPane, line: Mapping[str, Any], field_name: str
+    ) -> Any:
+        if field_name in line:
+            return line[field_name]
+        return pane.calculated.get(line.get(_primary_key(pane.entity)), {}).get(
+            field_name
+        )
+
+    def _line_field_is_editable(
+        self,
+        entity: NormalizedEntity,
+        field: NormalizedField,
+        inverse: str | None,
+    ) -> bool:
+        # The rule the web's line editors read, then the field policies for
+        # this principal -- the record form checks the same two.
+        if not line_field_is_editable(field, inverse=inverse):
+            return False
+        if field.metadata["type"] == "file":
+            # As on the record form: the terminal moves no documents.
+            return False
+        security = self.records.security
+        return security.can_read_field(
+            entity.name, field.name, self.context
+        ) and security.can_write_field(entity.name, field.name, self.context)
 
     def _pane_is_editable(self, pane: _CollectionPane | None) -> bool:
         if pane is None or pane.protected:
@@ -1668,13 +1739,13 @@ def _inline_editor_columns(
     view: ResolvedView,
     entity: NormalizedEntity,
     table_fields: tuple[str, ...],
+    editable: Callable[[NormalizedField], bool],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     candidates = tuple(
         name
         for name in table_fields
         if name in entity.fields
-        and not entity.field(name).metadata.get("computed")
-        and not entity.field(name).metadata.get("readonly")
+        and editable(entity.field(name))
         and not view.data.get("fields", {}).get(name, {}).get("hidden", False)
     )
     rows: list[tuple[str, ...]] = []
@@ -1691,6 +1762,11 @@ def _inline_editor_columns(
         tuple(row[0] for row in rows),
         tuple(row[1] for row in rows if len(row) > 1),
     )
+
+
+def _is_virtual_calculated(field: NormalizedField) -> bool:
+    computed = field.metadata.get("computed") or {}
+    return computed.get("materialization") == "virtual"
 
 
 def _field_columns(
@@ -1739,12 +1815,18 @@ def _collection_panes(
     entity: NormalizedEntity,
     sections: tuple[FormLayoutSection, ...],
     session: RecordSession,
+    *,
+    editable_line_field: Callable[
+        [NormalizedEntity, NormalizedField, str | None], bool
+    ],
 ) -> dict[str, _CollectionPane]:
     """Resolve one pane per collection section that names an inline view.
 
     A section without a resolvable `inline_edit` view is skipped -- the rule
     that used to apply to everything after the first collection now applies
     uniformly, and only to declarations that genuinely cannot be edited.
+    ``editable_line_field`` is the screen's, because a line's editors depend
+    on who is editing, not only on the model.
     """
 
     panes: dict[str, _CollectionPane] = {}
@@ -1762,7 +1844,15 @@ def _collection_panes(
             continue
         target = model.entity(target_name)
         line_fields = browse_columns(inline, target)
-        editor_columns = _inline_editor_columns(inline, target, line_fields)
+        inverse = entity.field(name).metadata.get("inverse")
+        editor_columns = _inline_editor_columns(
+            inline,
+            target,
+            line_fields,
+            lambda field, target=target, inverse=inverse: editable_line_field(
+                target, field, inverse
+            ),
+        )
         source_lines = session.values.get(name, [])
         panes[name] = _CollectionPane(
             name=name,
