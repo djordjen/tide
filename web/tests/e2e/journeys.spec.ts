@@ -59,7 +59,12 @@ test("opens a record and reads the lines a field policy guards", async ({
   page,
 }) => {
   await signIn(page)
-  await page.getByRole("row", { name: /INV-2026-0002/ }).click()
+  // The number, not the middle of the row: the customer cell there is a
+  // door to the customer, and a click on it goes through.
+  await page
+    .getByRole("row", { name: /INV-2026-0002/ })
+    .getByText(/INV-2026-0002/)
+    .click()
   await page.getByRole("button", { name: "Open" }).click()
 
   await expect(
@@ -405,7 +410,10 @@ test("duplicates a posted invoice into a fresh editable draft", async ({
 }) => {
   await signIn(page)
 
-  await page.getByRole("row", { name: /INV-2026-0001/ }).click()
+  await page
+    .getByRole("row", { name: /INV-2026-0001/ })
+    .getByText(/INV-2026-0001/)
+    .click()
   await page.getByRole("button", { name: "Open" }).click()
   await expect(page.getByText("Invoice — INV-2026-0001")).toBeVisible()
 
@@ -622,7 +630,12 @@ test("names the tab after the screen and wears a mark", async ({ page }) => {
   await signIn(page)
   await expect(page).toHaveTitle("Invoices · TIDE Invoicing")
 
-  await page.getByRole("row", { name: /INV-2026-0002/ }).click()
+  // The number, not the middle of the row: the customer cell there is a
+  // door to the customer, and a click on it goes through.
+  await page
+    .getByRole("row", { name: /INV-2026-0002/ })
+    .getByText(/INV-2026-0002/)
+    .click()
   await page.getByRole("button", { name: "Open" }).click()
   await expect(page).toHaveTitle("Invoice — INV-2026-0002 · TIDE Invoicing")
 
@@ -833,11 +846,11 @@ test("arranges the grid and the server remembers the arrangement", async ({
   await page.getByRole("button", { name: "Choose columns" }).click()
   await page.getByRole("checkbox", { name: "Show Version" }).click()
   await page.getByRole("textbox", { name: "Rename Number" }).fill("No.")
-  // Move the freshly shown column to the front: three swaps from the end
-  // of a five-column arrangement. This is what proves the chooser's order
+  // Move the freshly shown column to the front: six swaps from the end of
+  // a seven-column arrangement. This is what proves the chooser's order
   // reaches the grid -- the drag-remembered client order stands aside
   // while an arrangement is active, and the header redraws on Apply.
-  for (let step = 0; step < 5; step += 1) {
+  for (let step = 0; step < 6; step += 1) {
     await page.getByRole("button", { name: "Move Version up" }).click()
   }
   await page.getByRole("button", { name: "Apply" }).click()
@@ -1010,6 +1023,44 @@ test("ranges a date, floors a total, and the saved view relights them", async ({
     page.getByRole("menuitemradio", { name: savedName }),
   ).toHaveCount(0)
   await page.keyboard.press("Escape")
+})
+
+test("ranges a calculated due date the way it ranges a stored one", async ({
+  page,
+}) => {
+  await signIn(page)
+
+  // Thirty days on from the invoice date and stored nowhere: the server
+  // works it out where it reads the rows, so the funnel is the same From/To
+  // pair a stored date gets.
+  await page.getByRole("button", { name: "Filter Due Date" }).click()
+  await page.getByLabel("From", { exact: true }).fill("2026-08-03")
+  await page.getByLabel("To", { exact: true }).fill("2026-08-11")
+  await page.getByRole("button", { name: "Apply" }).click()
+
+  // Invoiced 5-11 July, so due 4-10 August; the neighbours either side fall
+  // out -- 3 July is due on the 2nd, 13 July on the 12th.
+  await expect(page.getByTestId("grid-summary-number")).toHaveText(/Count4/)
+  await expect(page.getByRole("row", { name: /INV-2026-0003/ })).toBeVisible()
+  await expect(page.getByRole("row", { name: /INV-2026-0006/ })).toBeVisible()
+  await expect(page.getByRole("row", { name: /INV-2026-0002/ })).toHaveCount(0)
+  await expect(page.getByRole("row", { name: /INV-2026-0007/ })).toHaveCount(0)
+
+  // The record shows it beside the date it comes from, as a value -- no
+  // one may type over a calculation.
+  await page
+    .getByRole("row", { name: /INV-2026-0003/ })
+    .getByText(/INV-2026-0003/)
+    .click()
+  await page.getByRole("button", { name: "Open" }).click()
+  await page.getByRole("heading", { level: 1, name: /INV-2026-0003/ }).waitFor()
+  await expect(page.getByText("04.08.2026")).toBeVisible()
+  await expect(
+    page.getByRole("textbox", { name: "Invoice Date", exact: true }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole("textbox", { name: "Due Date", exact: true }),
+  ).toHaveCount(0)
 })
 
 test("names a grid state and the server hands it back", async ({ page }) => {
@@ -1203,7 +1254,10 @@ test("changes a selection at once, and each row answers for itself", async ({
   // fresh draft can sit below the rendered window: the search box is the
   // deterministic door to exactly one row.
   await page.getByRole("textbox", { name: /^Search/ }).fill(number!)
-  await page.getByRole("row", { name: new RegExp(number!) }).click()
+  await page
+    .getByRole("row", { name: new RegExp(number!) })
+    .getByText(new RegExp(number!))
+    .click()
   await page.getByRole("button", { name: "Open" }).click()
   await expect(page.getByRole("textbox", { name: "Currency" })).toHaveValue(
     "USD",

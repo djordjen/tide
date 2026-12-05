@@ -96,6 +96,7 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "id",
             "number",
             "invoice_date",
+            "due_date",
             "customer",
             "currency",
             "cancelled_at",
@@ -213,6 +214,7 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
         assert [column["name"] for column in invoice_view["columns"]] == [
             "number",
             "invoice_date",
+            "due_date",
             "customer",
             "status",
             "total",
@@ -232,6 +234,7 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "cancelled_reason",
             "currency",
             "customer",
+            "due_date",
             "id",
             "invoice_date",
             "number",
@@ -249,14 +252,14 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "thousands_separator": False,
             "display": "%d.%m.%Y",
         }
-        assert invoice_view["columns"][2]["target_entity"] == "crm.Customer"
-        assert invoice_view["columns"][2]["reference"] == {
+        assert invoice_view["columns"][3]["target_entity"] == "crm.Customer"
+        assert invoice_view["columns"][3]["reference"] == {
             "entity": "crm.Customer",
             "resource_path": "/api/v1/customers",
             "identity_field": "id",
             "display_template": "{code} - {name}",
         }
-        assert invoice_view["columns"][4] == {
+        assert invoice_view["columns"][5] == {
             "name": "total",
             "label": "Total",
             "field_type": "decimal",
@@ -314,10 +317,11 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
         ]
         assert list(invoice_form["fields"]) == [
             "number",
-            "invoice_date",
             "status",
-            "currency",
+            "invoice_date",
+            "due_date",
             "customer",
+            "currency",
             "total",
             "posted_at",
             "version",
@@ -330,18 +334,18 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "kind": "group",
             "label": "Invoice",
             "rows": [
-                ["number", "invoice_date"],
-                ["status", "currency"],
-                ["customer", "total"],
-                # `posted_by` is a field this principal cannot read, so the
-                # row it shared with `posted_at` used to arrive half empty and
-                # `version` came alone behind it. Ordering the authored row
-                # `[posted_at, version, posted_by]` pairs the two fields that
-                # are visible and leaves the invisible one to be dropped whole.
-                ["posted_at", "version"],
-                ["signed_document"],
-                ["cancelled_at", "cancelled_by"],
-                ["cancelled_reason"],
+                ["number", "status"],
+                ["invoice_date", "due_date"],
+                ["customer", "currency"],
+                ["total", "posted_at"],
+                # `posted_by` is a field this principal cannot read, and its
+                # row is dropped from the pair it would have shared: compact
+                # groups pair one stream of fields, so whichever field stands
+                # beside it comes alone. One lone field is the floor for a
+                # reader missing one of fourteen.
+                ["version"],
+                ["signed_document", "cancelled_at"],
+                ["cancelled_by", "cancelled_reason"],
             ],
             "tab": None,
         }
@@ -3098,7 +3102,7 @@ def test_a_clerk_can_take_the_filtered_grid_away() -> None:
         # so it is carried deliberately rather than tolerated.
         assert body.startswith("﻿")
         assert body.splitlines()[0] == (
-            "﻿Number,Invoice Date,Customer,Status,Total"
+            "﻿Number,Invoice Date,Due Date,Customer,Status,Total"
         )
         assert len(body.strip().splitlines()) == 6
 

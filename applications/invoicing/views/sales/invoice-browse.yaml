@@ -7,7 +7,7 @@ extends: standard_browse
 settings:
   default: true
 
-columns: [number, invoice_date, customer, status, total]
+columns: [number, invoice_date, due_date, customer, status, total]
 search: [number, customer]
 
 # Footer answers for the whole filtered set, not the visible page.

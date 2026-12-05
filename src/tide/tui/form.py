@@ -36,6 +36,7 @@ from tide.compiler.normalized import (
     NormalizedEntity,
     NormalizedField,
     ResolvedView,
+    field_is_writable,
 )
 from tide.data import QuerySpec
 from tide.presentation import (
@@ -441,6 +442,7 @@ class RecordEditScreen(Screen[Any]):
         self._editors: dict[str, Editor] = {}
         self._pending_conflict: RecordConflict | None = None
         self._pending_conflict_draft: dict[str, Any] | None = None
+        self._calculated = self._calculated_values()
         self._load_reference_options()
         self.title = model.name
         entity_label = _record_label(self.entity)
@@ -571,7 +573,9 @@ class RecordEditScreen(Screen[Any]):
                         yield Label(_field_label(field), classes=label_classes)
                         yield self._field_widget(
                             field,
-                            self.session.values.get(field_name),
+                            self._calculated.get(
+                                field_name, self.session.values.get(field_name)
+                            ),
                             editable=editable,
                         )
 
@@ -1295,7 +1299,10 @@ class RecordEditScreen(Screen[Any]):
         original: Mapping[str, Any],
     ) -> bool:
         metadata = field.metadata
-        if metadata.get("readonly") or metadata.get("write", "normal") != "normal":
+        # The one spelling of what a caller may set -- the REST inputs, the
+        # web's `writable` and the service's mass-assignment gate read it
+        # too. A copy here once forgot computed fields and gave them editors.
+        if not field_is_writable(field, "create" if self.session.is_new else "update"):
             return False
         if metadata["type"] == "file":
             # The terminal reads documents and does not move them: choosing
@@ -1311,6 +1318,34 @@ class RecordEditScreen(Screen[Any]):
         ):
             return False
         return not _field_is_immutable(field, original, self.appearance)
+
+    def _calculated_values(self) -> dict[str, Any]:
+        """Return the virtual calculated values this form shows.
+
+        A session holds what is stored -- what a commit writes and what its
+        audit compares against -- and a virtual calculated field has no
+        column, so a session opened in-process carries none. One opened over
+        REST does, because GET projects them. The projected record is read
+        once, and only when the session lacks a value the form shows.
+        """
+
+        if self.session.is_new:
+            return {}
+        missing = [
+            name
+            for name in self.scalar_fields
+            if (self.entity.field(name).metadata.get("computed") or {}).get(
+                "materialization"
+            )
+            == "virtual"
+            and name not in self.session.values
+        ]
+        if not missing:
+            return {}
+        projected = self.records.get(
+            self.entity.name, self.session.identity, self.context
+        )
+        return {name: projected.get(name) for name in missing}
 
     def _pane_is_editable(self, pane: _CollectionPane | None) -> bool:
         if pane is None or pane.protected:

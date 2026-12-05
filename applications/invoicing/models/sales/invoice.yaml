@@ -37,6 +37,16 @@ fields:
     format: local_date
     audit: values
 
+  # Net thirty. Worked out from the invoice date wherever it is read -- the
+  # database answers it for a sort or a filter, the record carries it -- so
+  # nothing stores it and nothing has to keep it in step with the date.
+  due_date:
+    type: date
+    format: local_date
+    computed:
+      expression: "add_days(invoice_date, 30)"
+      materialization: virtual
+
   currency:
     type: string
     length: 3

@@ -237,6 +237,7 @@ def test_textual_invoice_browse_incrementally_loads_on_scroll(monkeypatch) -> No
                 " ",
                 "INV-2026-0001",
                 "01.07.2026",
+                "31.07.2026",
                 "ADRIA - Adria Consulting",
                 "Posted",
                 "850.00",
@@ -406,7 +407,7 @@ def test_textual_reference_display_fails_closed_without_target_access() -> None:
         async with app.run_test(size=(100, 24)) as pilot:
             await pilot.pause()
             row = app.query_one("#records", DataTable).get_row_at(0)
-            assert row[3] == "Protected"
+            assert row[4] == "Protected"
             assert "Adria Consulting" not in repr(row)
             assert app.query_one("#create-record", Button).disabled
             assert app.query_one("#edit-record", Button).disabled
@@ -833,11 +834,11 @@ def test_textual_browse_search_named_filters_and_sorting() -> None:
                 pilot,
                 lambda: table.row_count == 5
                 and all(
-                    table.get_row_at(index)[4] == "Draft" for index in range(5)
+                    table.get_row_at(index)[5] == "Draft" for index in range(5)
                 ),
             )
             assert table.row_count == 5
-            assert all(table.get_row_at(index)[4] == "Draft" for index in range(5))
+            assert all(table.get_row_at(index)[5] == "Draft" for index in range(5))
             assert "Draft invoices" in str(
                 app.query_one("#browse-status", Static).content
             )
@@ -853,7 +854,7 @@ def test_textual_browse_search_named_filters_and_sorting() -> None:
             await _wait_until(pilot, lambda: table.row_count == 6)
             assert table.row_count == 6
             assert sorted(
-                {str(table.get_row_at(index)[4]) for index in range(6)}
+                {str(table.get_row_at(index)[5]) for index in range(6)}
             ) == ["Draft", "Posted"]
 
             clear_button.press()
@@ -875,6 +876,24 @@ def test_textual_browse_search_named_filters_and_sorting() -> None:
             )
             assert str(table.get_row_at(0)[-1]) == "2,400.00"
             assert str(table.ordered_columns[-1].label).endswith("↓")
+
+            # The due date is calculated -- thirty days on from the invoice
+            # date, stored nowhere -- and the query sorts by it all the
+            # same. A new sort field starts ascending.
+            app.query_one("#sort-field", Select).value = "due_date"
+            await _wait_until(
+                pilot,
+                lambda: table.row_count == 9
+                and str(table.get_row_at(0)[1]) == "INV-2026-0001",
+            )
+            assert str(table.get_row_at(0)[3]) == "31.07.2026"
+            app.query_one("#sort-direction", Button).press()
+            await _wait_until(
+                pilot,
+                lambda: table.row_count == 9
+                and str(table.get_row_at(0)[1]) == "INV-2026-0009",
+            )
+            assert str(table.get_row_at(0)[3]) == "16.08.2026"
 
     asyncio.run(exercise())
 
@@ -1120,12 +1139,17 @@ def test_textual_form_focuses_columns_and_enter_advances() -> None:
 
             screen = app.screen
             assert isinstance(screen, RecordEditScreen)
+            # The header pairs number/status, invoice date/due date and
+            # customer/currency; the due date is calculated and takes no
+            # focus. Its first column holds two editors and its second one,
+            # an order a row-first walk would also give -- the line editors
+            # below are where column-first is told apart.
             assert screen.focused is not None
-            assert screen.focused.id == "field-customer"
+            assert screen.focused.id == "field-invoice_date"
 
             await pilot.press("tab")
             assert screen.focused is not None
-            assert screen.focused.id == "field-invoice_date"
+            assert screen.focused.id == "field-customer"
             await pilot.press("tab")
             assert screen.focused is not None
             assert screen.focused.id == "field-currency"
@@ -1160,13 +1184,13 @@ def test_textual_form_focuses_columns_and_enter_advances() -> None:
             await pilot.press("enter")
             await pilot.pause()
             assert screen.focused is not None
-            assert screen.focused.id == "field-currency"
+            assert screen.focused.id == "field-customer"
 
             customer = screen.query_one("#field-customer", LookupField)
             customer.focus()
             await pilot.press("enter")
             assert screen.focused is not None
-            assert screen.focused.id == "field-invoice_date"
+            assert screen.focused.id == "field-currency"
 
             customer.focus()
             await pilot.press("space")
@@ -1246,7 +1270,12 @@ def test_textual_form_renders_portable_tabs_and_action_bar_order(
                 "apply-line",
             ]
             assert screen.query_one("#collection-records-lines", DataTable).row_count == 1
-            tabs.active = "form-tab-1"
+            # Clicked, the way a person changes tabs. Assigning `active`
+            # while a text field on the first tab holds focus hides that
+            # field under its own focus, and Textual walks focus on to the
+            # next field -- back on the first tab, which it then reveals. No
+            # click or key reaches that state.
+            await pilot.click("#--content-tab-form-tab-1")
             await _wait_until(pilot, lambda: tabs.active == "form-tab-1")
             assert tabs.active == "form-tab-1"
 
@@ -1413,6 +1442,7 @@ def test_textual_view_hidden_fields_match_browse_and_form_rendering(
                 "_tide_mark",
                 "number",
                 "invoice_date",
+                "due_date",
                 "customer",
                 "status",
             ]
@@ -1755,6 +1785,36 @@ def test_textual_posted_invoice_is_readonly() -> None:
     asyncio.run(exercise())
 
 
+def test_textual_form_shows_a_calculated_field_and_never_edits_it() -> None:
+    """A calculated field is the record's answer, not the person's.
+
+    The due date is declared without `readonly:` -- a computed field needs
+    none, and the REST inputs and the web already leave it out of every
+    write. The terminal kept its own copy of that rule and gave it an editor,
+    so a posted invoice offered Save over a field nobody may set.
+    """
+
+    app = _demo_app(page_size=3)
+
+    async def exercise() -> None:
+        async with app.run_test(size=(120, 40)) as pilot:
+            await pilot.pause()
+            app.open_record(2)
+            await _wait_until(
+                pilot,
+                lambda: isinstance(app.screen, RecordEditScreen),
+            )
+            screen = app.screen
+            assert isinstance(screen, RecordEditScreen)
+            assert screen.query("#field-invoice_date")
+            assert not screen.query("#field-due_date")
+            due = screen.query_one("#value-due_date", Static)
+            assert due.has_class("readonly-value")
+            assert str(due.content) == "02.08.2026"
+
+    asyncio.run(exercise())
+
+
 def test_textual_stale_edit_reports_concurrency_conflict() -> None:
     app = _demo_app(page_size=3)
 
@@ -2044,7 +2104,7 @@ def test_textual_browse_names_its_references_without_a_read_each(
                 pilot,
                 lambda: table.row_count >= 8 and not app._query_loading,
             )
-            assert [str(value) for value in table.get_row_at(0)][3] == (
+            assert [str(value) for value in table.get_row_at(0)][4] == (
                 "ADRIA - Adria Consulting"
             )
             assert [entity for entity, _ in reads if entity == "crm.Customer"] == []

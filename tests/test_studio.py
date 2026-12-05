@@ -64,7 +64,7 @@ def test_studio_service_builds_semantic_tree_without_writing_sources() -> None:
     assert invoice.properties[0].value == "sales.Invoice"
     assert invoice.properties[0].editable is False
     assert next(item for item in invoice.properties if item.name == "fields").value == (
-        "15 properties"
+        "16 properties"
     )
     label = next(item for item in invoice.properties if item.path == ("label",))
     assert label.editable is True
@@ -197,6 +197,7 @@ def test_studio_service_resolves_list_form_and_inline_view_structure() -> None:
     assert tuple(field.name for field in browse.fields) == (
         "number",
         "invoice_date",
+        "due_date",
         "customer",
         "status",
         "total",
@@ -229,12 +230,12 @@ def test_studio_service_resolves_list_form_and_inline_view_structure() -> None:
         "Form · right column",
     ]
     form_fields = {field.key: field for field in form.fields}
-    assert form_fields["layout-left:status"].can_move_right
-    assert not form_fields["layout-left:customer"].can_move_right
+    assert form_fields["layout-left:invoice_date"].can_move_right
+    assert not form_fields["layout-left:total"].can_move_right
     assert [
         (group.label, group.position, group.field_count) for group in form.groups
     ] == [
-        ("Invoice", 0, 5),
+        ("Invoice", 0, 6),
         ("Totals", 2, 1),
         ("Posting", 3, 4),
         ("Cancellation", 4, 3),
@@ -264,14 +265,14 @@ def test_studio_service_moves_view_fields_atomically_with_undo() -> None:
     assert changed.can_undo
     assert changed.changed_files == ("views/sales/invoice-browse.yaml",)
     assert (
-        "columns: [number, customer, invoice_date, status, total]"
+        "columns: [number, invoice_date, customer, due_date, status, total]"
         in service.document(browse).source
     )
     assert tuple(
         field.name
         for field in service.view_structure(browse).fields
         if field.track == "columns"
-    ) == ("number", "customer", "invoice_date", "status", "total")
+    ) == ("number", "invoice_date", "customer", "due_date", "status", "total")
     assert not service.undo().dirty
 
     changed = service.move_view_field(inline, "layout-left:description", -1)
@@ -290,7 +291,7 @@ def test_studio_service_moves_view_fields_atomically_with_undo() -> None:
     assert "      - [product]" in source
     assert not service.undo().dirty
 
-    changed = service.move_view_field(form, "layout-left:status", -1)
+    changed = service.move_view_field(form, "layout-left:invoice_date", -1)
 
     assert changed.valid
     form_structure = service.view_structure(form)
@@ -299,14 +300,13 @@ def test_studio_service_moves_view_fields_atomically_with_undo() -> None:
         track for track in form_structure.tracks if track.key == "layout-left"
     )
     assert tuple(form_fields[key].name for key in form_left.fields)[:3] == (
-        "status",
+        "invoice_date",
         "number",
         "customer",
     )
-    assert (
-        "      - [status, invoice_date, number, currency]"
-        in service.document(form).source
-    )
+    source = service.document(form).source
+    assert "      - [invoice_date, status]" in source
+    assert "      - [number, due_date]" in source
     assert not service.undo().dirty
     assert _source_state(INVOICING) == before
 
@@ -343,17 +343,14 @@ def test_studio_service_swaps_view_columns_without_crossing_groups() -> None:
     assert "      - [quantity, product]" in service.document(inline).source
     assert not service.undo().dirty
 
-    changed = service.move_view_field_across(form, "layout-left:status", 1)
+    changed = service.move_view_field_across(form, "layout-left:invoice_date", 1)
 
     assert changed.valid
-    assert (
-        "      - [number, invoice_date, currency, status]"
-        in service.document(form).source
-    )
+    assert "      - [due_date, invoice_date]" in service.document(form).source
     assert not service.undo().dirty
 
     with pytest.raises(StudioError, match="same layout group"):
-        service.move_view_field_across(form, "layout-left:customer", 1)
+        service.move_view_field_across(form, "layout-left:total", 1)
     with pytest.raises(StudioError, match="group boundary"):
         service.move_view_field(form, "layout-left:customer", 1)
     assert _source_state(INVOICING) == before
@@ -415,11 +412,12 @@ def test_studio_service_adds_and_removes_local_view_fields_atomically() -> None:
     changed = service.add_view_field(
         form,
         "id",
-        near_field_key="layout-left:status",
+        near_field_key="layout-right:status",
     )
 
     assert changed.valid
-    assert "      - [customer, id]" in service.document(form).source
+    # Appended to the last row of the group it was added beside.
+    assert "      - [customer, currency, id]" in service.document(form).source
     form_structure = service.view_structure(form)
     added = next(field for field in form_structure.fields if field.name == "id")
     assert added.source_group == "Invoice"
@@ -749,7 +747,7 @@ def test_studio_structural_view_change_uses_the_same_save_boundary(
 
     assert not result.state.dirty
     assert (
-        "columns: [number, customer, invoice_date, status, total]"
+        "columns: [number, invoice_date, customer, due_date, status, total]"
         in view_file.read_text(encoding="utf-8")
     )
     assert (project / result.receipt_path).is_file()

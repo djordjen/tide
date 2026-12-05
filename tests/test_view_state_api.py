@@ -70,7 +70,14 @@ def test_the_manifest_offers_every_field_a_person_may_arrange() -> None:
         browse = response.json()["views"]["sales.Invoice.browse"]
 
         declared = [column["name"] for column in browse["columns"]]
-        assert declared == ["number", "invoice_date", "customer", "status", "total"]
+        assert declared == [
+            "number",
+            "invoice_date",
+            "due_date",
+            "customer",
+            "status",
+            "total",
+        ]
 
         available = {
             column["name"]: column for column in browse["available_columns"]

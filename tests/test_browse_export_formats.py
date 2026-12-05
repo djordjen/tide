@@ -117,7 +117,14 @@ def test_the_workbook_holds_numbers_as_numbers_and_says_where_it_came_from(
     assert book.sheetnames == ["Records", "Details"]
     sheet = book["Records"]
     headers = [cell.value for cell in sheet[1]]
-    assert headers == ["Number", "Invoice Date", "Customer", "Status", "Total"]
+    assert headers == [
+        "Number",
+        "Invoice Date",
+        "Due Date",
+        "Customer",
+        "Status",
+        "Total",
+    ]
 
     # A number, not "10.50" -- the whole reason to prefer a workbook.
     total_at = headers.index("Total") + 1
@@ -126,6 +133,11 @@ def test_the_workbook_holds_numbers_as_numbers_and_says_where_it_came_from(
 
     date_at = headers.index("Invoice Date") + 1
     assert sheet.cell(row=2, column=date_at).value.date() == date(2026, 7, 1)
+
+    # A calculated date is a date as well: worked out where the rows are
+    # read, and typed like the stored one beside it.
+    due_at = headers.index("Due Date") + 1
+    assert sheet.cell(row=2, column=due_at).value.date() == date(2026, 7, 31)
 
     # A reference keeps the name the reader saw, never its stored identity.
     customer_at = headers.index("Customer") + 1

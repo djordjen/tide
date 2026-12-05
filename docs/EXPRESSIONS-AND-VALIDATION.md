@@ -278,6 +278,11 @@ course_type_name:
   computed: {expression: course.course_type.name}
 ```
 
+The invoicing reference application carries one to try: an invoice's
+`due_date` is `add_days(invoice_date, 30)`, a column of its list that sorts and
+ranges like the stored date beside it, and a value -- never an editor -- on its
+form.
+
 The expression may read the row's own stored fields, walk through reference
 fields to another row's fields, use arithmetic, comparisons, `and`/`or`/`not`
 and the [scalar functions](#scalar-functions), and read other calculated

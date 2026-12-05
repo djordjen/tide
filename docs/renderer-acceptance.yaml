@@ -20,10 +20,11 @@ reference_contract:
       views: [crm.Customer.browse, catalog.Product.browse]
   browse:
     sales.Invoice.browse:
-      columns: [number, invoice_date, customer, status, total]
+      columns: [number, invoice_date, due_date, customer, status, total]
       alignments:
         number: left
         invoice_date: left
+        due_date: left
         customer: left
         status: left
         total: right
@@ -36,13 +37,13 @@ reference_contract:
         - kind: group
           label: Invoice
           rows:
-            - [number, invoice_date]
-            - [status, currency]
-            - [customer, total]
-            - [posted_at, version]
-            - [posted_by, signed_document]
-            - [cancelled_at, cancelled_by]
-            - [cancelled_reason]
+            - [number, status]
+            - [invoice_date, due_date]
+            - [customer, currency]
+            - [total, posted_at]
+            - [version, posted_by]
+            - [signed_document, cancelled_at]
+            - [cancelled_by, cancelled_reason]
         - kind: collection
           label: Lines
           collection: lines

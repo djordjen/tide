@@ -40,7 +40,10 @@ test("invoice browse and the generated record editor", async ({ page }) => {
 
   // `Open` lands on the editor, not on a read-only detail: TIDE renders one
   // record screen and lets the model decide which fields it may write.
-  await page.getByRole("row", { name: /INV-2026-0002/ }).click()
+  await page
+    .getByRole("row", { name: /INV-2026-0002/ })
+    .getByText(/INV-2026-0002/)
+    .click()
   await page.getByRole("button", { name: "Open" }).click()
   await expect(
     page.getByRole("heading", { level: 1, name: /INV-2026-0002/ }),

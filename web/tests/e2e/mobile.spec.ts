@@ -87,7 +87,9 @@ async function colliding(scope: Locator): Promise<string[]> {
 }
 
 async function open(page: Page, invoice: RegExp): Promise<void> {
-  await page.getByRole("row", { name: invoice }).click()
+  // The number, not the middle of the row, which may be the customer
+  // cell -- a door to the customer.
+  await page.getByRole("row", { name: invoice }).getByText(invoice).click()
   await page.getByRole("button", { name: "Open" }).click()
   await page.getByRole("heading", { level: 1, name: invoice }).waitFor()
 }

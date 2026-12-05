@@ -14,6 +14,8 @@ require a new `schema_version`; stable 1.0 compatibility is not yet promised.
 
 ### Compiler and headless runtime
 
+The reference invoice has **a calculated column to try**: `due_date`, `add_days(invoice_date, 30)`, stored nowhere. Its list shows it between the invoice date and the customer, and sorts and ranges by it as it does by a stored date; its form pairs it with the invoice date as a value. The form's header is now authored as pairs -- number and status, the two dates, customer and currency -- so the two-column header reads the same compact or not.
+
 An expression's values are spelled **`null`, `true` and `false` only**. The compiler also accepted Python's `None`, `True` and `False` -- a second spelling of each that nothing documented -- and now refuses them with `TIDE301`, saying what to write.
 
 An **entity's `filters:` are offered by every browse view of it**, ahead of the view's own -- XAF's `[ListViewFilter]` on a class, declared once instead of once per list. The key was accepted and type-checked and read by nothing, as was `filters:` on a form, lookup or inline-edit view. A browse view now starts from its entity's filters, so the manifest, the named-filter query edge, saved views, the export, the terminal and the SQL readiness check all see them with no change of their own, and an entity's filter is held to the same `TIDE296` rule as a view's. Refused: `filters` on a view that is not a browse, or on an entity no browse view lists (`TIDE258`), and a browse filter reusing a name its entity declares (`TIDE259`) -- one name is one filter, because a saved view points at it by name. The reference invoice now declares `drafts` and `high_value` on the entity and keeps `attention` on its browse; what the list offers, and in what order, is unchanged.
@@ -365,6 +367,8 @@ because handing file bytes to an agent is its own decision.
 
 
 ### Terminal client
+
+The record form **no longer offers an editor for a calculated field**, and **shows a virtual one's value**. It kept its own copy of "may this field be set?" -- readonly, and `write:` -- and the copy forgot `computed`, which every other door reads through `field_is_writable`: a calculated field declared without `readonly:` got an input, a posted invoice kept **Save** enabled over it, and the stale-edit review listed it as a field to choose between. The form now asks the one rule. And a session opened in-process holds the stored row, where a virtual calculated field has no column, so the form showed it blank -- while the same form over REST, whose session comes from a projected GET, showed it. The form now reads the projected record once when the session lacks a value it shows; the session itself stays the stored row, because it is what a commit writes and what the audit compares against. Found by giving the reference invoice its first such field.
 
 Every terminal screen composes `TideHeader` rather than Textual's `Header`.
 The one it replaces registers four title watchers when it mounts, and their

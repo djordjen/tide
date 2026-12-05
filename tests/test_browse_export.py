@@ -124,6 +124,7 @@ def test_an_export_carries_every_row_the_query_admits(
     assert [column.name for column in export.document.detail.columns] == [
         "number",
         "invoice_date",
+        "due_date",
         "customer",
         "status",
         "total",
@@ -131,6 +132,7 @@ def test_an_export_carries_every_row_the_query_admits(
     assert [column.label for column in export.document.detail.columns] == [
         "Number",
         "Invoice Date",
+        "Due Date",
         "Customer",
         "Status",
         "Total",

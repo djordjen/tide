@@ -10,8 +10,9 @@ settings:
 layout:
   - group: Invoice
     rows:
-      - [number, invoice_date, status, currency]
-      - [customer]
+      - [number, status]
+      - [invoice_date, due_date]
+      - [customer, currency]
 
   - collection: lines
     view: sales.InvoiceLine.inline_edit

@@ -39,6 +39,10 @@ The Invoice browser demonstrates shared query behavior:
   **Needs attention** -- drafts *or* anything over two thousand, an
   expression rather than a list of comparisons;
 - declared sorting and eligible sortable columns;
+- a **Due Date** column worked out from the invoice date -- `add_days(invoice_date,
+  30)`, stored nowhere -- that sorts and filters by range like a stored date,
+  because the query works it out where it reads the rows (see
+  [Calculated fields a query can ask about](EXPRESSIONS-AND-VALIDATION.md#calculated-fields-a-query-can-ask-about));
 - right-aligned numeric totals;
 - seamless cursor-backed scrolling, refresh, clear, edit, report preview, and
   role-dependent history.
@@ -77,7 +81,9 @@ so a REST or MCP client cannot bypass rules shown by the TUI.
 ![Invoice editor with header, line table, line editor, and separated action bars](images/tide-invoice-editor.svg)
 
 The form deliberately distinguishes editable values from calculated or
-workflow-owned values. New invoices default to today's date. With a date field
+workflow-owned values: the due date stands beside the invoice date as a value,
+never an editor, and saving a new date moves it. New invoices default to
+today's date. With a date field
 focused, `+` and `-` move one day forward or backward. Accepted date input is
 `DD.MM.YYYY`, `DD/MM/YYYY`, or ISO `YYYY-MM-DD`.
 

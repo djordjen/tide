@@ -13,7 +13,8 @@ It demonstrates:
 - models split by module and entity;
 - cross-module references and master-detail collections;
 - generated TUI, REST, and MCP exposure;
-- computed line and invoice totals;
+- computed line and invoice totals, and a due date calculated from the
+  invoice date that lists sort and filter by;
 - shared presentation defaults and formats;
 - named filters and an invoice browse overlay;
 - declarative secured invoice and posted-sales summary reports;
