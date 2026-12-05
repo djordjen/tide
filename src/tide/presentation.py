@@ -358,7 +358,9 @@ def action_state(
     predicting what the service will allow: predicting "yes" offers a button the
     commit refuses, while predicting "no" merely withholds one it would have
     accepted. Nothing here authorizes anything -- the service re-checks
-    ``enabled_when`` when the action runs.
+    ``enabled_when`` when the action runs. A missing value is not such a
+    case: ``total > 0`` over no total is unknown, which is not a yes, and
+    the action shows disabled.
     """
 
     guarded = GuardedConditionValues(values)
@@ -392,7 +394,9 @@ def field_is_immutable(
 
     A condition that cannot be evaluated locks the field, for the reason
     ``action_state`` hides an action: the service decides, and withholding an
-    allowed edit is better than offering one the commit rejects.
+    allowed edit is better than offering one the commit rejects. A condition
+    over a missing value can be evaluated -- it is unknown, which is not
+    true -- and does not lock; the commit asks the same evaluator.
     """
 
     if appearance is not None and (

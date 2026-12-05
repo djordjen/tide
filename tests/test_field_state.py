@@ -44,14 +44,19 @@ def test_an_action_is_enabled_only_while_it_is_visible() -> None:
     assert state.enabled is False
 
 
-def test_an_action_condition_that_cannot_be_evaluated_hides_it() -> None:
-    """Guessing "yes" offers a button the commit will refuse."""
+def test_an_action_condition_over_a_missing_value_disables_it() -> None:
+    """`total > 0` over no total is unknown, as it is to SQL: not a yes.
+
+    It used to be an evaluation error, which hid the button outright; an
+    unknown answer is an answer, and the button shows disabled -- what the
+    service says when the action is run.
+    """
 
     action = {"enabled_when": "total > 0"}
 
     state = action_state(action, {})
 
-    assert state.visible is False
+    assert state.visible is True
     assert state.enabled is False
 
 
@@ -78,12 +83,21 @@ def test_an_action_condition_that_divides_by_zero_hides_it() -> None:
     assert state.enabled is False
 
 
-def test_a_field_condition_that_cannot_be_evaluated_locks_the_field() -> None:
-    """Withholding an allowed edit beats offering one the service rejects."""
+def test_a_field_condition_over_a_missing_value_does_not_lock_the_field() -> None:
+    """A lock holds while its condition is true, and over no status
+    `status != 'draft'` is unknown -- as it is to SQL. The commit asks the
+    same evaluator, so the renderer offers nothing the service refuses.
+
+    An author for whom a missing status locks says so.
+    """
 
     field = _field("number", type="string", immutable_when="status != 'draft'")
+    spelled_out = _field(
+        "number", type="string", immutable_when="status == null or status != 'draft'"
+    )
 
-    assert field_is_immutable(field, {}) is True
+    assert field_is_immutable(field, {}) is False
+    assert field_is_immutable(spelled_out, {}) is True
 
 
 def test_a_field_condition_that_divides_by_zero_locks_the_field() -> None:

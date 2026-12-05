@@ -139,8 +139,9 @@ def _answer(step: CalculationStep, row: Mapping[str, Any]) -> Any:
     try:
         value = evaluate_expression(step.expression, row)
     except EVALUATION_ERRORS:
-        # A value this row's stored fields defeat -- a null or a zero
-        # divisor in a row TIDE did not write -- reads as empty.
+        # A value this row's stored fields defeat -- a zero divisor in a
+        # row TIDE did not write -- reads as empty. A missing value does not
+        # get here: it answers as SQL answers it.
         return None
     if step.reads_a_stored_value:
         return value

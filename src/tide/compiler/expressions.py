@@ -571,6 +571,10 @@ class _Evaluator(ast.NodeVisitor):
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
         left, right = self.visit(node.left), self.visit(node.right)
+        if left is None or right is None:
+            # Arithmetic with a missing value is missing, in SQL and here --
+            # and so is text joined to one with `+`.
+            return None
         if isinstance(node.op, ast.Add) and (isinstance(left, str) or isinstance(right, str)):
             return f"{left}{right}"
         if (
@@ -585,13 +589,26 @@ class _Evaluator(ast.NodeVisitor):
             raise ValueError("unsupported binary operator")
         return operation(left, right)
 
-    def visit_BoolOp(self, node: ast.BoolOp) -> bool:
-        if isinstance(node.op, ast.And):
-            return all(bool(self.visit(value)) for value in node.values)
-        return any(bool(self.visit(value)) for value in node.values)
+    def visit_BoolOp(self, node: ast.BoolOp) -> bool | None:
+        # SQL's three values: one false part decides an `and`, one true part
+        # decides an `or`; otherwise an unknown part leaves it unknown. The
+        # deciding part ends the evaluation, so a guard written first --
+        # `count != 0 and total / count > 1` -- still guards.
+        deciding = isinstance(node.op, ast.Or)
+        unknown = False
+        for operand in node.values:
+            value = self.visit(operand)
+            if value is None:
+                unknown = True
+            elif bool(value) is deciding:
+                return deciding
+        return None if unknown else not deciding
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> Any:
         value = self.visit(node.operand)
+        if value is None:
+            # `not` of unknown is unknown; the negative of nothing is nothing.
+            return None
         if isinstance(node.op, ast.Not):
             return not value
         if isinstance(node.op, ast.USub):
@@ -600,9 +617,18 @@ class _Evaluator(ast.NodeVisitor):
             return +value
         raise ValueError("unsupported unary operator")
 
-    def visit_Compare(self, node: ast.Compare) -> bool:
+    def visit_Compare(self, node: ast.Compare) -> bool | None:
+        """A comparison as SQL answers it: unknown when a side is missing.
+
+        The exception is a null *written* on one side of `==` or `!=` -- the
+        literal, or a parameter bound to nothing. SQL is handed that value
+        before any row is read and asks IS NULL / IS NOT NULL, which is a
+        plain yes or no. A chain is its links and-ed, as SQL joins them.
+        """
+
         operations = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
-        left = self.visit(node.left)
+        left_node, left = node.left, self.visit(node.left)
+        unknown = False
         for operator_node, comparator in zip(node.ops, node.comparators):
             operation = operations.get(type(operator_node))
             if operation is None:
@@ -610,10 +636,21 @@ class _Evaluator(ast.NodeVisitor):
                     f"comparison operator {_operator_name(operator_node)!r} is not supported"
                 )
             right = self.visit(comparator)
-            if not operation(left, right):
+            if isinstance(operator_node, (ast.Eq, ast.NotEq)) and (
+                (left is None and _written_before_the_row(left_node))
+                or (right is None and _written_before_the_row(comparator))
+            ):
+                both_missing = left is None and right is None
+                holds = both_missing if isinstance(operator_node, ast.Eq) else not both_missing
+            elif left is None or right is None:
+                holds = None
+            else:
+                holds = bool(operation(left, right))
+            if holds is False:
                 return False
-            left = right
-        return True
+            unknown = unknown or holds is None
+            left_node, left = comparator, right
+        return None if unknown else True
 
     def visit_Call(self, node: ast.Call) -> Any:
         if not isinstance(node.func, ast.Name) or node.func.id not in ALLOWED_FUNCTIONS:
@@ -631,6 +668,8 @@ class _Evaluator(ast.NodeVisitor):
             return self.globals.get("today", date.today())
         if name == "coalesce":
             return next((value for value in arguments if value is not None), None)
+        if name in {"length", "round"} and arguments[0] is None:
+            return None
         if name == "length":
             return len(arguments[0])
         if name == "count":
@@ -697,6 +736,20 @@ def _scalar_value(name: str, arguments: list[Any]) -> Any:
     if name == "start_of_week":
         return value - timedelta(days=value.weekday())
     raise ValueError(f"unsupported function {name}")
+
+
+def _written_before_the_row(node: ast.expr) -> bool:
+    """Whether SQL is handed this operand's value rather than a column.
+
+    A literal and a ``$`` parameter are bound before any row is read; the
+    translator turns ``== null`` against one into IS NULL. Anything that
+    reads the row is a column, and meets a null there as unknown.
+    """
+
+    return isinstance(node, ast.Constant) or (
+        isinstance(node, ast.Name)
+        and (node.id == "null" or node.id.startswith("__tide_parameter_"))
+    )
 
 
 def _lookup(value: Any, name: str) -> Any:

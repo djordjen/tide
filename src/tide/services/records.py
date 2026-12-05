@@ -2463,9 +2463,9 @@ class RecordsService:
                         computed["expression"], values
                     )
                 except EVALUATION_ERRORS:
-                    # A value this record's stored fields defeat -- a null or
-                    # a zero divisor in a row TIDE did not write -- projects
-                    # as empty, the same answer the editor's preview gives.
+                    # A value this record's stored fields defeat -- a zero
+                    # divisor in a row TIDE did not write -- projects as
+                    # empty, the same answer the editor's preview gives.
                     values[field_name] = None
         result: dict[str, Any] = {}
         for field_name, field in entity.fields.items():
