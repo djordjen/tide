@@ -123,9 +123,9 @@ Rules that are deliberate:
   the vocabulary with `TIDE302`.
 
 A virtual computed field built from these functions carries its value on every
-record but is still not sortable or filterable (see below); a row policy, a
-lookup filter, a view's [named filter](#named-filters), a validation rule and
-an appearance rule may use them freely.
+record and can be [sorted and filtered by](#calculated-fields-a-query-can-ask-about);
+a row policy, a lookup filter, a view's [named filter](#named-filters), a
+validation rule and an appearance rule may use them freely.
 
 ### Coming from XAF criteria
 
@@ -149,6 +149,7 @@ an appearance rule may use them freely.
 | `ToDecimal(x)` | not needed: whole numbers and decimals mix |
 | `Collection.Count`, `Collection.Sum(x)` | `count(collection)`, `sum(collection.x)` |
 | `Collection[criteria].Count()` | not yet: an aggregate takes the whole collection |
+| `[PersistentAlias("...")]` on a property | a field with `computed: {expression: ...}` -- sortable and filterable when it is [one value from one row](#calculated-fields-a-query-can-ask-about) |
 
 ## Numeric semantics
 
@@ -205,41 +206,86 @@ total:
     materialization: stored
 ```
 
-A virtual computed field is not sortable or filterable in general: the shared
-query validator rejects virtual and collection fields consistently for memory
-and SQL adapters rather than loading and filtering an entire table in Python.
+### Calculated fields a query can ask about
 
-One shape is the exception, because it is not a computation at all. A virtual
-computed field whose expression is nothing but a **reference path** names a
-value another row already stores:
+A virtual computed field is a value worked out from a record in hand. When
+its expression is **one value from one row**, a database can work it out
+where the rows are read, and the field is an ordinary column to a query as
+well as to a reader:
 
 ```yaml
+amount:
+  type: decimal
+  precision: 12
+  scale: 2
+  computed: {expression: quantity * unit_price}
+band:
+  type: string
+  computed: {expression: "iif(amount >= 1000, 'large', 'small')"}
+buyer:
+  type: string
+  computed: {expression: "concat(customer.first_name, ' ', customer.last_name)"}
 course_type_name:
   type: string
-  computed:
-    expression: course.course_type.name
-    materialization: virtual
+  computed: {expression: course.course_type.name}
 ```
 
-Every hop but the last is a reference field and the last is a stored field.
-Such a field is an ordinary column to every surface, and it also:
+The expression may read the row's own stored fields, walk through reference
+fields to another row's fields, use arithmetic, comparisons, `and`/`or`/`not`
+and the [scalar functions](#scalar-functions), and read other calculated
+fields of the same kind -- its own entity's, or another's reached through a
+reference (`customer.full_name`). Such a field:
 
-- **reads through the rows it names.** Each record carries the value, loaded
-  with one batched read per hop for a whole page, never one per row;
 - **sorts, filters, pages and enumerates** like a stored field, in both
-  adapters. SQL resolves it as a correlated subquery through the referenced
-  tables; a keyset page boundary carries the resolved value;
+  adapters, through REST, the Web grid and its funnels, the terminal and
+  MCP. SQL translates the expression in place; a walk through a reference is
+  a correlated subquery;
+- **may be read by a view's [named filter](#named-filters)**, and by another
+  calculated field;
+- **reads through the rows it names.** The rows a page's calculated fields
+  walk to are loaded once for the page, never once per row or per field;
+- **answers at the scale it declares.** A `decimal` with a `scale` is rounded
+  to it, half away from zero, in the database and on the record alike: `500 /
+  3` declared with four places is `166.6667` to a reader, to a sort and to a
+  filter that asks for exactly that. A page boundary is the database's own
+  answer for the sort, so paging does not depend on two calculations
+  agreeing in the last digit;
 - **obeys the rows it passes through.** A row the target's read policies
-  refuse, or one its entity marks deleted, reads as empty in the value and
-  in the query alike;
-- **is askable only by a principal who may read the whole path** -- every
-  reference field on it, every entity it crosses, and the field it ends in.
-  Anyone else reads the value as protected, is refused the filter or sort,
-  and is not offered either by the presentation manifest. Filtering on a
-  value is reading it.
+  refuse, or one its entity marks deleted, reads as empty inside the
+  calculation, in the value and in the query alike;
+- **is askable only by a principal who may read everything it reaches** --
+  every reference field it walks, every entity it walks into, and the field
+  it reads there. Anyone else reads the value as protected, is refused the
+  filter or sort (`403`), and is not offered either by the presentation
+  manifest. Filtering on a value is reading it. On its own row a calculated
+  field is, as before, no more readable than the fields it is made of.
 
-It cannot be summarized, and a virtual expression that computes anything
-(`fee * 2`, `first_name + ' ' + last_name`) stays out of queries.
+What stays a value on the record and nothing more:
+
+- an expression that **reads a collection** (`count(lines)`, `sum(lines.total)`).
+  Declare it `stored` when a list must sort by it, or write the aggregate
+  directly in a named filter, which may count;
+- text joined with `+` (`first_name + ' ' + last_name`): an addition to one
+  database and a conversion error to another. `concat` joins text everywhere;
+- the several-argument `min` and `max`.
+
+A calculated field cannot be **summarized**, and a report still sorts by
+stored fields only.
+
+**Two rules may not read one.** A row policy admits rows in the query and is
+then checked again on each row it returned; a lookup filter narrows a picker
+and is checked again when a record is committed. The second check reads the
+stored row, where nothing is calculated, so the compiler refuses either
+reading a calculated field (`TIDE297`) and says which expression to write in
+its place.
+
+**A missing value.** `iif(amount >= 1000, ...)` over a row with no amount is
+empty on the record and takes the `else` branch in a database, because a
+comparison with nothing is an error to one and merely not true to the other.
+Say what a missing value means -- `iif(amount != null and amount >= 1000, ...)`
+-- and both give the same answer. On a SQL database the readiness check
+translates every calculated field, so one SQL cannot carry stops the server
+starting rather than failing the first person who sorts by it.
 
 ## Named filters
 
@@ -291,11 +337,12 @@ that names it anyway is refused (`403`). This is the opposite of a
 model and apply whoever is asking: a named filter is a question a person
 chooses to ask.
 
-**What a filter cannot read.** A virtual computed field is worked out per
+**What a filter cannot read.** A filter may read a
+[calculated field a query can compute](#calculated-fields-a-query-can-ask-about).
+One it cannot -- a field that counts a collection, say -- is worked out per
 record after the rows have been read, so there is nothing for the query to
-compare; the compiler refuses it with `TIDE296`. When the field is only a
-path (`customer_name` computed as `customer.name`) the message says to write
-the path instead. On a SQL database the readiness check also translates every
+compare; the compiler refuses it with `TIDE296` and says to write the
+field's expression in the filter itself, which may count. On a SQL database the readiness check also translates every
 view's filters, so an expression SQL cannot carry -- two collections deep, for
 instance -- stops the server starting rather than failing the first person who
 picks it.

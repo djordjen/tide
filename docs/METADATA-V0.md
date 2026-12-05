@@ -75,7 +75,11 @@ The v0.1 compiler checks:
   or a `boolean`, and be `readonly` (`TIDE294`);
 - `stored_as` on `time` fields only (`TIDE295`);
 - a view's named filter: a boolean expression over the view's entity that
-  reads no virtual computed field (`TIDE296`);
+  reads no calculated field a query cannot compute -- one that reads a
+  collection, for instance (`TIDE296`);
+- a row policy or a `lookup_filter` reads no virtual computed field at all:
+  both are checked again on the stored row, where nothing is calculated
+  (`TIDE297`);
 - explicit inline-editor layouts: each row has at most two fields, every
   editable column appears exactly once, and computed, read-only, or hidden
   fields cannot be placed in the editor;
@@ -162,7 +166,8 @@ nothing to look at -- and the function must fit the field: `sum` and `avg`
 require an integer or decimal column, `min` and `max` an orderable one
 (integer, decimal, string, date, datetime), while `count` accepts any stored
 non-collection field and counts its non-null values. Collection columns and
-virtual computed fields cannot be summarized. Misplaced summaries report
+virtual computed fields cannot be summarized, though a calculated field of
+one value from one row sorts and filters. Misplaced summaries report
 `TIDE283`; a function/type mismatch reports `TIDE284`. The values are computed
 server-side over the query's whole filtered set -- never the visible page --
 and ride the page envelope; see
