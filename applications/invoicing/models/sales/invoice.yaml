@@ -162,6 +162,17 @@ validations:
     message: A posted invoice must contain at least one line.
     run: [before_commit]
 
+# Filters every list of invoices offers. A browse view adds its own after
+# these (see views/sales/invoice-browse.yaml) and may not reuse a name.
+filters:
+  drafts:
+    label: Draft invoices
+    criteria: "status == 'draft'"
+
+  high_value:
+    label: High-value invoices
+    criteria: "total >= 10000"
+
 actions:
   post:
     # Just "Post": the record screen is already the invoice, so the object

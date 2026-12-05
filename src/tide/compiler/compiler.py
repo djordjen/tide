@@ -42,6 +42,7 @@ from tide.model.source import (
     ComputedSource,
     EntitySource,
     FieldSource,
+    FilterSource,
     FormatsSource,
     PresentationDefaultsSource,
     PresetDocumentSource,
@@ -1800,17 +1801,6 @@ def _validate_entities(
                     diagnostics,
                 )
 
-        for filter_name, filter_ in entity.filters.items():
-            _validate_expression_at(
-                filter_.criteria,
-                entity,
-                entities,
-                document,
-                ("filters", filter_name, "criteria"),
-                diagnostics,
-                expected_type="boolean",
-            )
-
     _validate_computed_cycles(entities, documents, dependencies, diagnostics)
 
 
@@ -2105,6 +2095,48 @@ def _validate_lookup_view(
         )
 
 
+def _validate_filter(
+    filter_name: str,
+    filter_: FilterSource,
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    shapes: Mapping[tuple[str, str], dict[str, Any] | str],
+    document: SourceDocument,
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Check one named filter, wherever it is declared.
+
+    A filter runs where the rows are read. A calculated field a database
+    can compute there is as good as a column; one it cannot is worked out
+    per record after the rows are in hand, and there is nothing for the
+    query to compare.
+    """
+
+    checked = _validate_expression_at(
+        filter_.criteria,
+        entity,
+        entities,
+        document,
+        ("filters", filter_name, "criteria"),
+        diagnostics,
+        expected_type="boolean",
+    )
+    for dependency in checked.dependencies:
+        unstored = _unqueryable_step(entity, entities, dependency, shapes)
+        if unstored is None:
+            continue
+        step, expression, reason = unstored
+        _add(
+            diagnostics,
+            "TIDE296",
+            f"filter {filter_name!r} reads {step!r}, a calculated "
+            f"field a query cannot compute: {reason}; write "
+            f"{expression!r} in the filter itself",
+            document,
+            ("filters", filter_name, "criteria"),
+        )
+
+
 def _validate_views(
     views: dict[str, ViewSource],
     documents: dict[str, SourceDocument],
@@ -2114,7 +2146,33 @@ def _validate_views(
     diagnostics: list[Diagnostic],
 ) -> None:
     shapes = _queryable_shapes(entities)
+    browsed = {
+        view.entity or _infer_view_entity(view_name, entities)
+        for view_name, view in views.items()
+        if _view_kind(view) == "browse"
+    }
     for entity_name, entity in entities.items():
+        # An entity's filters are offered by every browse of it, so they
+        # answer to the rules a browse's own filters do.
+        for filter_name, filter_ in entity.filters.items():
+            _validate_filter(
+                filter_name,
+                filter_,
+                entity,
+                entities,
+                shapes,
+                entity_documents[entity_name],
+                diagnostics,
+            )
+        if entity.filters and entity_name not in browsed:
+            _add(
+                diagnostics,
+                "TIDE258",
+                f"{entity_name} has no browse view to offer its filters; "
+                "declare one, or remove the filters",
+                entity_documents[entity_name],
+                ("filters",),
+            )
         for field_name, field in entity.fields.items():
             if field.lookup_view is None:
                 continue
@@ -2297,33 +2355,31 @@ def _validate_views(
                     document,
                     ("fields", field_name, "create_view"),
                 )
-        for filter_name, filter_ in view.filters.items():
-            checked = _validate_expression_at(
-                filter_.criteria,
-                entity,
-                entities,
-                document,
-                ("filters", filter_name, "criteria"),
+        if view.filters and _view_kind(view) != "browse":
+            # A person picks a filter from a list; on any other view the
+            # declaration compiled and was read by nothing.
+            _add(
                 diagnostics,
-                expected_type="boolean",
+                "TIDE258",
+                "only a browse view offers filters; declare them on a browse "
+                f"of {entity_name}, or on {entity_name} itself for every browse",
+                document,
+                ("filters",),
             )
-            # A filter runs where the rows are read. A calculated field a
-            # database can compute there is as good as a column; one it
-            # cannot is worked out per record after the rows are in hand,
-            # and there is nothing for the query to compare.
-            for dependency in checked.dependencies:
-                unstored = _unqueryable_step(entity, entities, dependency, shapes)
-                if unstored is None:
+        else:
+            for filter_name, filter_ in view.filters.items():
+                if filter_name in entity.filters:
+                    _add(
+                        diagnostics,
+                        "TIDE259",
+                        f"{entity_name} already declares filter {filter_name!r} "
+                        "for every browse of it; give this one another name",
+                        document,
+                        ("filters", filter_name),
+                    )
                     continue
-                step, expression, reason = unstored
-                _add(
-                    diagnostics,
-                    "TIDE296",
-                    f"filter {filter_name!r} reads {step!r}, a calculated "
-                    f"field a query cannot compute: {reason}; write "
-                    f"{expression!r} in the filter itself",
-                    document,
-                    ("filters", filter_name, "criteria"),
+                _validate_filter(
+                    filter_name, filter_, entity, entities, shapes, document, diagnostics
                 )
         if _view_kind(view) == "lookup":
             for index, field_name in enumerate(view.search):
@@ -2780,6 +2836,22 @@ def _resolve_views(
                 layer=f"entity:{entity_name}",
                 file=entity_documents[entity_name].file,
                 source_prefix=("presentation", kind),
+            )
+        if kind == "browse" and entity.filters:
+            # Every browse of an entity offers its filters, ahead of the
+            # view's own; a view may add to them but not redeclare one
+            # (TIDE259), so the merge never overwrites.
+            _merge_layer(
+                data.setdefault("filters", {}),
+                {
+                    name: filter_.model_dump(mode="json")
+                    for name, filter_ in entity.filters.items()
+                },
+                origins,
+                output_prefix=("filters",),
+                layer=f"entity:{entity_name}",
+                file=entity_documents[entity_name].file,
+                source_prefix=("filters",),
             )
 
         overlay = view.model_dump(mode="json", exclude_none=True)

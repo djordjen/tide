@@ -196,12 +196,6 @@ ORDER_EDIT = (
     "  rows:\n"
     "  - - code\n"
     "    - status\n"
-    # The schema lets any view declare filters; only a browse's are a
-    # question a query may ask.
-    "filters:\n"
-    "  form_drafts:\n"
-    "    label: Drafts, declared on a form\n"
-    "    criteria: \"status == 'draft'\"\n"
 )
 
 CUSTOMER_BROWSE = (
@@ -305,17 +299,26 @@ ADMITTED: tuple[tuple[str, list[int]], ...] = (
 )
 
 
-def _project(tmp_path: Path, *, order_browse: str = ORDER_BROWSE, order: str = ORDER) -> Path:
+def _project(
+    tmp_path: Path,
+    *,
+    order_browse: str = ORDER_BROWSE,
+    order: str = ORDER,
+    order_edit: str = ORDER_EDIT,
+    line: str = LINE,
+    extra: tuple[tuple[str, str], ...] = (),
+) -> Path:
     project = tmp_path / "named-filters"
     for relative, text in (
         ("tide.yaml", MANIFEST),
         ("security/policies.yaml", POLICIES),
         ("models/customer.yaml", CUSTOMER),
         ("models/order.yaml", order),
-        ("models/line.yaml", LINE),
+        ("models/line.yaml", line),
         ("views/order-browse.yaml", order_browse),
-        ("views/order-edit.yaml", ORDER_EDIT),
+        ("views/order-edit.yaml", order_edit),
         ("views/customer-browse.yaml", CUSTOMER_BROWSE),
+        *extra,
     ):
         target = project / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -467,7 +470,7 @@ def test_distinct_values_are_drawn_from_the_filtered_set(
     "reference",
     (
         ("demo.Missing.browse", "drafts"),
-        ("demo.Order.edit", "form_drafts"),
+        ("demo.Order.edit", "drafts"),
         ("demo.Customer.browse", "vips"),
         (VIEW, "missing"),
         (VIEW, "status == 'draft'"),
@@ -663,6 +666,165 @@ def test_readiness_refuses_a_filter_sql_cannot_run(
     message = str(caught.value)
     assert "demo.Order.browse" in message and "'unlined'" in message
     assert "status == 'draft'" in seen
+
+
+# --- an entity's filters -------------------------------------------------------
+
+POSTED = (
+    "filters:\n"
+    "  posted:\n"
+    "    label: Posted orders\n"
+    "    criteria: \"status == 'posted'\"\n"
+)
+
+RECENT_BROWSE = (
+    "view: demo.Order.recent\n"
+    "entity: demo.Order\n"
+    "kind: browse\n"
+    "columns: [code, placed]\n"
+)
+
+
+def _entity_filters_project(tmp_path: Path, **arguments: Any) -> Path:
+    arguments.setdefault("order", ORDER + POSTED)
+    return _project(
+        tmp_path, extra=(("views/order-recent.yaml", RECENT_BROWSE),), **arguments
+    )
+
+
+def _refusals(project: Path) -> dict[str, str]:
+    with pytest.raises(CompilationFailed) as caught:
+        compile_project(project)
+    return {
+        diagnostic.code: diagnostic.message for diagnostic in caught.value.diagnostics
+    }
+
+
+@pytest.mark.parametrize("adapter", ("memory", "sql"))
+def test_an_entitys_filter_is_offered_by_every_browse_of_it(
+    tmp_path: Path, adapter: str
+) -> None:
+    """XAF's `[ListViewFilter]` sits on the class. Declared once on the
+    entity, a filter is a question every list of that entity can ask --
+    one with filters of its own, and one with none."""
+
+    model = compile_project(_entity_filters_project(tmp_path))
+    if adapter == "memory":
+        repository: InMemoryRepository | SQLAlchemyRepository = InMemoryRepository()
+    else:
+        repository = SQLAlchemyRepository(model, "sqlite+pysqlite:///:memory:")
+        repository.create_schema()
+    _seed(repository)
+    try:
+        records = RecordsService(model, repository)
+        recent = QuerySpec(
+            named_filter=("demo.Order.recent", "posted"), sort=(SortField("id"),)
+        )
+
+        assert _ids(records, _named("posted")) == [2, 4, 6]
+        assert _ids(records, recent) == [2, 4, 6]
+    finally:
+        if isinstance(repository, SQLAlchemyRepository):
+            repository.dispose()
+
+
+def test_a_browse_offers_its_entitys_filters_and_then_its_own(tmp_path: Path) -> None:
+    from tide.presentation import browse_named_filters
+
+    model = compile_project(_entity_filters_project(tmp_path))
+    offered = browse_named_filters(model.views[VIEW])
+    recent = browse_named_filters(model.views["demo.Order.recent"])
+
+    assert list(offered) == ["posted", *(name for name, _expected in ADMITTED)]
+    assert list(recent) == ["posted"]
+    assert recent["posted"].label == "Posted orders"
+
+
+def test_a_filter_on_a_view_that_is_not_a_browse_is_refused(tmp_path: Path) -> None:
+    """Only a list offers a filter. On a form one used to compile and be
+    read by nothing."""
+
+    edit = ORDER_EDIT + (
+        "filters:\n"
+        "  form_drafts:\n"
+        "    label: Drafts, declared on a form\n"
+        "    criteria: \"status == 'draft'\"\n"
+    )
+
+    refusals = _refusals(_project(tmp_path, order_edit=edit))
+
+    assert set(refusals) == {"TIDE258"}
+    assert "only a browse view offers filters" in refusals["TIDE258"]
+
+
+def test_an_entity_filter_no_browse_offers_is_refused(tmp_path: Path) -> None:
+    """A form of the entity is not enough: a form offers no filters."""
+
+    line = LINE + (
+        "filters:\n"
+        "  bulk:\n"
+        "    label: Bulk lines\n"
+        "    criteria: 'quantity > 5'\n"
+    )
+    line_edit = (
+        "view: demo.Line.edit\n"
+        "entity: demo.Line\n"
+        "kind: form\n"
+        "layout:\n"
+        "- group: Line\n"
+        "  rows:\n"
+        "  - - quantity\n"
+    )
+
+    refusals = _refusals(
+        _project(tmp_path, line=line, extra=(("views/line-edit.yaml", line_edit),))
+    )
+
+    assert set(refusals) == {"TIDE258"}
+    assert "demo.Line has no browse view" in refusals["TIDE258"]
+
+
+def test_a_browse_may_not_declare_a_filter_its_entity_declares(tmp_path: Path) -> None:
+    """One name, one filter: a second declaration would be a second rule
+    under a name a saved view or a link already points at."""
+
+    browse = ORDER_BROWSE + (
+        "  posted:\n"
+        "    label: Posted, again\n"
+        "    criteria: \"status == 'posted'\"\n"
+    )
+
+    refusals = _refusals(_entity_filters_project(tmp_path, order_browse=browse))
+
+    assert set(refusals) == {"TIDE259"}
+    assert "'posted'" in refusals["TIDE259"]
+    assert "demo.Order" in refusals["TIDE259"]
+
+
+def test_an_entity_filter_over_a_value_no_query_can_compute_is_refused(
+    tmp_path: Path,
+) -> None:
+    order = (
+        ORDER
+        + (
+            "  line_count:\n"
+            "    type: integer\n"
+            "    computed:\n"
+            "      expression: count(lines)\n"
+            "      materialization: virtual\n"
+        )
+        + (
+            "filters:\n"
+            "  lined:\n"
+            "    label: With lines\n"
+            "    criteria: 'line_count > 0'\n"
+        )
+    )
+
+    refusals = _refusals(_project(tmp_path, order=order))
+
+    assert set(refusals) == {"TIDE296"}
+    assert "write 'count(lines)' in the filter itself" in refusals["TIDE296"]
 
 
 # --- the doors: REST, the manifest and the export -----------------------------

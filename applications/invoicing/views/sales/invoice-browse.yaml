@@ -15,15 +15,9 @@ summaries:
   number: count
   total: sum
 
+# Offered after the invoice's own filters (drafts, high-value), which every
+# list of invoices shares.
 filters:
-  drafts:
-    label: Draft invoices
-    criteria: "status == 'draft'"
-
-  high_value:
-    label: High-value invoices
-    criteria: "total >= 10000"
-
   # A filter is any boolean expression over the invoice -- here an `or`,
   # which no list of conditions could say. It travels by name; the server
   # applies what is declared here.
