@@ -7,6 +7,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
+from datetime import time, timedelta
 from decimal import Decimal
 import re
 from typing import Any
@@ -32,6 +33,7 @@ from sqlalchemy import (
     delete,
     event,
     false,
+    Float,
     func,
     inspect,
     insert,
@@ -46,6 +48,7 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 from sqlalchemy.sql.type_api import TypeEngine
+from sqlalchemy.types import Time, TypeDecorator
 
 from tide.compiler.expressions import POLICY_PARAMETERS
 from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
@@ -74,6 +77,7 @@ from tide.data.repository import (
     SortField,
 )
 from tide.data.sql_expressions import QueryTranslationError, translate_expression
+from tide.temporal import seconds_from_time, time_from_seconds
 from tide.runtime.errors import (
     ConcurrencyError,
     DeleteRestricted,
@@ -1609,6 +1613,16 @@ def _sql_type(model: ApplicationModel, field: NormalizedField) -> TypeEngine[Any
         return Date()
     if field_type == "datetime":
         return DateTime(timezone=True)
+    if field_type == "time":
+        if metadata.get("stored_as") == "seconds":
+            return SecondsTime()
+        # Named for SQL Server: the generic type renders as DATETIME for a
+        # dialect that has not yet learned its server's version.
+        return Time().with_variant(mssql.TIME(), "mssql")
+    if field_type == "duration":
+        # Seconds everywhere: SQL Server has no interval, and the emulated
+        # one is a datetime offset from the epoch.
+        return SecondsDuration()
     if field_type == "uuid":
         # UNIQUEIDENTIFIER on SQL Server, CHAR(32) on SQLite: one declared type
         # reaching both supported dialects is the point of having it.
@@ -1730,6 +1744,34 @@ def _plan_relationship_criteria(
     if plan is None:
         return {}
     return dict(plan.entity_criteria)
+
+
+class SecondsTime(TypeDecorator[time]):
+    """A wall-clock time held as seconds since midnight in a float column."""
+
+    impl = Float
+    cache_ok = True
+
+    def process_bind_param(self, value: time | None, dialect: Any) -> float | None:
+        return None if value is None else seconds_from_time(value)
+
+    def process_result_value(self, value: Any, dialect: Any) -> time | None:
+        return None if value is None else time_from_seconds(float(value))
+
+
+class SecondsDuration(TypeDecorator[timedelta]):
+    """A length of time held as a float of seconds, as XPO holds a TimeSpan."""
+
+    impl = Float
+    cache_ok = True
+
+    def process_bind_param(
+        self, value: timedelta | None, dialect: Any
+    ) -> float | None:
+        return None if value is None else value.total_seconds()
+
+    def process_result_value(self, value: Any, dialect: Any) -> timedelta | None:
+        return None if value is None else timedelta(seconds=float(value))
 
 
 def _live_predicate(table: Table, marker: SoftDeleteMarker) -> ColumnElement[bool]:

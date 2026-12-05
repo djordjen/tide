@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import UUID
 from enum import StrEnum
@@ -13,6 +13,7 @@ import math
 from threading import RLock
 from typing import Any, Mapping, Protocol, runtime_checkable
 
+from tide.temporal import format_duration, parse_duration, parse_time
 from tide.runtime.errors import ActionStoreError
 
 
@@ -392,6 +393,10 @@ def _canonical_value(value: Any) -> list[Any]:
         return ["datetime", value.isoformat()]
     if isinstance(value, date):
         return ["date", value.isoformat()]
+    if isinstance(value, time):
+        return ["time", value.isoformat()]
+    if isinstance(value, timedelta):
+        return ["duration", format_duration(value)]
     if isinstance(value, UUID):
         return ["uuid", str(value)]
     if isinstance(value, Mapping):
@@ -431,6 +436,10 @@ def _restore_value(value: Any) -> Any:
         return datetime.fromisoformat(payload)
     if tag == "date" and isinstance(payload, str):
         return date.fromisoformat(payload)
+    if tag == "time" and isinstance(payload, str):
+        return parse_time(payload)
+    if tag == "duration" and isinstance(payload, str):
+        return parse_duration(payload)
     if tag == "uuid" and isinstance(payload, str):
         return UUID(payload)
     if tag == "mapping" and isinstance(payload, list):

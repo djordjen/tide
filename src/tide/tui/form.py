@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 import re
 from typing import Any, Callable, Mapping
@@ -28,6 +28,7 @@ from textual.widgets import (
     TabPane,
 )
 
+from tide.temporal import display_duration, display_time, parse_duration, parse_time
 from tide.tui.header import TideHeader
 from tide.labels import declared_values, value_caption, value_label
 from tide.compiler.normalized import (
@@ -1348,6 +1349,10 @@ class RecordEditScreen(Screen[Any]):
             return value.astimezone().strftime("%d.%m.%Y %H:%M")
         if isinstance(value, date):
             return value.strftime("%d.%m.%Y")
+        if isinstance(value, time):
+            return display_time(value)
+        if isinstance(value, timedelta):
+            return display_duration(value)
         if isinstance(value, Decimal) and field.metadata.get("format") == "money":
             return f"{value:,.2f}"
         caption = value_caption(field.metadata, value)
@@ -1777,6 +1782,10 @@ def parse_editor_text(field: NormalizedField, raw: str) -> Any:
             return parsed if parsed is not None else text
         if field_type == "datetime":
             return datetime.fromisoformat(text)
+        if field_type == "time":
+            return parse_time(text)
+        if field_type == "duration":
+            return parse_duration(text)
         if field_type == "integer":
             return int(text)
         if field_type == "decimal":
@@ -1804,6 +1813,10 @@ def _input_text(field: NormalizedField, value: Any) -> str:
             if field.metadata.get("format") == "local_date"
             else value.isoformat()
         )
+    if isinstance(value, time):
+        return display_time(value)
+    if isinstance(value, timedelta):
+        return display_duration(value)
     return str(value)
 
 

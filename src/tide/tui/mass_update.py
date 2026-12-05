@@ -25,6 +25,8 @@ from tide.tui.form import parse_editor_text
 _TEXT_HINTS = {
     "date": "for example 2026-08-16",
     "datetime": "for example 2026-08-16T09:00:00",
+    "time": "for example 09:30",
+    "duration": "hours:minutes, for example 1:30",
     "integer": "a whole number",
     "decimal": "a number",
     "string": "text",

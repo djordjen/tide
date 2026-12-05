@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import logging
 import re
@@ -823,6 +823,10 @@ def _group_value_rank(value: Any) -> tuple[int, Any]:
         return (4, value)
     if isinstance(value, str):
         return (5, value)
+    if isinstance(value, time):
+        return (7, value)
+    if isinstance(value, timedelta):
+        return (8, value)
     return (6, str(value))
 
 

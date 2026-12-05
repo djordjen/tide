@@ -10,6 +10,7 @@ from tide.runtime.errors import QueryFieldError
 from tide.api.contracts import TideAuditEvent, TideAuditFieldChange
 from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
 from tide.security import PROTECTED
+from tide.temporal import parse_duration, parse_time
 from tide.services import (
     ActionAuditEvent,
     NO_REFERENCE_DISPLAYS,
@@ -218,6 +219,16 @@ def decode_wire_value(
         from datetime import datetime
 
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if field_type == "time":
+        if not isinstance(value, str):
+            raise TypeError
+        return parse_time(value)
+    if field_type == "duration":
+        # ISO 8601 is what goes out; H:MM[:SS] and a number of seconds are
+        # accepted on the way in, as the generated models accept them.
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise TypeError
+        return parse_duration(value)
     if field_type == "uuid":
         if not isinstance(value, str):
             raise TypeError

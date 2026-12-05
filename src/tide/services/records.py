@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from enum import StrEnum
 import re
@@ -2605,6 +2605,10 @@ def _coerce_scalar(field_type: str, value: Any) -> tuple[Any, bool]:
         return value, isinstance(value, date) and not isinstance(value, datetime)
     if field_type == "datetime":
         return value, isinstance(value, datetime)
+    if field_type == "time":
+        return value, isinstance(value, time)
+    if field_type == "duration":
+        return value, isinstance(value, timedelta)
     if field_type == "uuid":
         return value, isinstance(value, UUID)
     if field_type == "file":

@@ -1522,6 +1522,16 @@ def _validate_entities(
                     document,
                     (*field_path, "default_factory"),
                 )
+            if field.stored_as is not None and field.type != "time":
+                # A duration is seconds everywhere and says nothing; every
+                # other type has one storage and no alternative to name.
+                _add(
+                    diagnostics,
+                    "TIDE295",
+                    "stored_as applies to time fields only",
+                    document,
+                    (*field_path, "stored_as"),
+                )
 
             if field.computed:
                 result = _validate_expression_at(

@@ -18,7 +18,17 @@ import fnmatch
 import re
 from typing import Any
 
-from sqlalchemy import Boolean, Date, DateTime, Integer, Numeric, String, Uuid, inspect
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Integer,
+    Numeric,
+    String,
+    Time,
+    Uuid,
+    inspect,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.sql.type_api import TypeEngine
 
@@ -536,6 +546,8 @@ def _type_parts(column_type: TypeEngine[Any]) -> list[str] | None:
         return ["type: datetime"]
     if isinstance(resolved, Date):
         return ["type: date"]
+    if isinstance(resolved, Time):
+        return ["type: time"]
     if isinstance(resolved, String):
         parts = ["type: string"]
         if resolved.length:

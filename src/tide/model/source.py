@@ -95,6 +95,8 @@ FieldType = Literal[
     "boolean",
     "date",
     "datetime",
+    "time",
+    "duration",
     "uuid",
     "choice",
     "reference",
@@ -153,7 +155,9 @@ than retyped in any of them.
 
 SUMMARY_FUNCTIONS: tuple[str, ...] = get_args(TideSummaryFunction)
 
-_ORDERABLE_FIELD_TYPES = frozenset({"integer", "decimal", "string", "date", "datetime"})
+_ORDERABLE_FIELD_TYPES = frozenset(
+    {"integer", "decimal", "string", "date", "datetime", "time", "duration"}
+)
 
 # Which field types each summary function accepts. Keyed by the closed set
 # above -- a test asserts the two agree, since the keys cannot be derived
@@ -227,6 +231,9 @@ class FieldSource(SourceModel):
     values: tuple[ValueLabelSource, ...] = ()
     target: str | None = None
     column: str | None = Field(default=None, min_length=1)
+    # How a `time` is stored when the column is not a native TIME: seconds
+    # since midnight, which is what XPO writes for a time-of-day TimeSpan.
+    stored_as: Literal["seconds"] | None = None
     storage: str | None = None
     migration_id: str | None = Field(default=None, min_length=3)
     renamed_from: str | None = Field(default=None, min_length=1)

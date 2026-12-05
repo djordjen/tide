@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from threading import Lock
@@ -25,6 +25,7 @@ from textual.widgets import (
     Static,
 )
 
+from tide.temporal import display_duration, display_time
 from tide.tui.header import TideHeader
 from tide.labels import value_caption, value_label
 from tide.compiler.normalized import (
@@ -1496,6 +1497,10 @@ class TideApp(App[None]):
             return value.astimezone().strftime("%d.%m.%Y %H:%M")
         if isinstance(value, date):
             return value.strftime("%d.%m.%Y")
+        if isinstance(value, time):
+            return display_time(value)
+        if isinstance(value, timedelta):
+            return display_duration(value)
         if isinstance(value, Decimal):
             if field.metadata.get("format") == "money":
                 return f"{value:,.2f}"

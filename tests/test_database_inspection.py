@@ -883,3 +883,26 @@ def test_an_xpo_deletion_marker_is_adopted_as_soft_delete(
     repository.dispose()
 
     assert serials == ["LIVE-1"]
+
+
+def test_a_time_column_is_proposed_as_a_time_field(tmp_path: Path) -> None:
+    """A native TIME column used to be reported as unmappable; it has a field
+    type now, and the proposal still has to match the database it came from."""
+
+    url = _database(
+        tmp_path,
+        "shifts.db",
+        (
+            "CREATE TABLE SHIFT (SHIFT_ID INTEGER PRIMARY KEY, "
+            "NAME VARCHAR(30) NOT NULL, STARTS_AT TIME)",
+        ),
+    )
+
+    proposal = inspect_schema(url)
+    shift = next(entity for entity in proposal.entities if entity.table == "SHIFT")
+    assert dict(shift.fields)["starts_at"].startswith("{type: time")
+    assert not proposal.skipped
+
+    repository = SQLAlchemyRepository(_compiled(proposal, tmp_path), url)
+    repository.validate_schema()
+    repository.dispose()

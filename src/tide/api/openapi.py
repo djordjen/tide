@@ -9,17 +9,18 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 import re
 from types import MappingProxyType
 from typing import Annotated, Any, ForwardRef, Literal, Mapping
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, create_model
 from pydantic.json_schema import models_json_schema
 
 from tide.labels import humanize as _humanize
+from tide.temporal import parse_duration
 from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
 from tide.model.source import TideEmphasis, TideSummaryFunction
 
@@ -502,6 +503,8 @@ _READ_ANNOTATIONS: dict[str, Any] = {
     "boolean": bool,
     "date": date,
     "datetime": datetime,
+    "time": time,
+    "duration": timedelta,
     "uuid": UUID,
     # A file reads as what it is and writes as the key that names it: the
     # two directions are deliberately different shapes, because a client
@@ -563,6 +566,12 @@ def _scalar_annotation(field: NormalizedField) -> Any:
         annotation = date
     elif field_type == "datetime":
         annotation = datetime
+    elif field_type == "time":
+        annotation = time
+    elif field_type == "duration":
+        # ISO 8601 is the wire form; what a person types (`1:30`) is
+        # accepted on the way in through the one codec every layer shares.
+        annotation = Annotated[timedelta, BeforeValidator(_duration_input)]
     elif field_type == "uuid":
         annotation = UUID
     elif field_type == "file":
@@ -575,6 +584,21 @@ def _scalar_annotation(field: NormalizedField) -> Any:
     if constraints:
         return Annotated[annotation, Field(**constraints)]
     return annotation
+
+
+def _duration_input(value: Any) -> Any:
+    """Read a typed duration the way `tide.temporal` does, or step aside.
+
+    A value the codec cannot read is handed on untouched so the model's own
+    validation names the problem in the envelope every other field uses.
+    """
+
+    if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+        try:
+            return parse_duration(value)
+        except ValueError:
+            return value
+    return value
 
 
 def writable_scalar_annotation(

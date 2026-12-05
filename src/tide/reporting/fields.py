@@ -14,10 +14,11 @@ have written `ProtectedValue` into a cell.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
+from tide.temporal import display_duration, display_time
 from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedField,
@@ -71,6 +72,10 @@ class FieldFormatter:
         if isinstance(value, date):
             pattern = str(configuration.get("display", "%Y-%m-%d"))
             return value.strftime(pattern)
+        if isinstance(value, time):
+            return display_time(value)
+        if isinstance(value, timedelta):
+            return display_duration(value)
         if isinstance(value, Decimal):
             places = configuration.get("decimal_places")
             if places is None:

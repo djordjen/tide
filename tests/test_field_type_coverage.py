@@ -11,7 +11,7 @@ renderer.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
@@ -43,6 +43,8 @@ DECLARATIONS = {
     "boolean": "{type: boolean}",
     "date": "{type: date}",
     "datetime": "{type: datetime}",
+    "time": "{type: time}",
+    "duration": "{type: duration}",
     "uuid": "{type: uuid}",
     "choice": "{type: choice, choices: [draft, posted]}",
     "file": "{type: file, max_size: 1mb}",
@@ -55,6 +57,8 @@ VALUES: dict[str, object] = {
     "boolean": True,
     "date": date(2026, 8, 13),
     "datetime": datetime(2026, 8, 13, 12, 0, tzinfo=timezone.utc),
+    "time": time(9, 30),
+    "duration": timedelta(hours=1, minutes=30),
     "uuid": UUID("3f1d9c72-5b84-4a11-9d0e-6c2f8a7b4e35"),
     "choice": "draft",
     # An attachment key travels as itself in both directions: the record's
@@ -71,8 +75,11 @@ def _as_json(value: object) -> object:
 
     if isinstance(value, (Decimal, UUID)):
         return str(value)
-    if isinstance(value, (datetime, date)):
+    if isinstance(value, (datetime, date, time)):
         return value.isoformat()
+    if isinstance(value, timedelta):
+        # What the wire emits for a duration: ISO 8601.
+        return "PT1H30M"
     return value
 
 

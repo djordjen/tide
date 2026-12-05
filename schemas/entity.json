@@ -413,6 +413,8 @@
             "boolean",
             "date",
             "datetime",
+            "time",
+            "duration",
             "uuid",
             "choice",
             "reference",
@@ -647,6 +649,19 @@
           ],
           "default": null,
           "title": "Column"
+        },
+        "stored_as": {
+          "anyOf": [
+            {
+              "const": "seconds",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stored As"
         },
         "storage": {
           "anyOf": [

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Mapping
 
@@ -14,6 +14,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Input, Label, Static
 
+from tide.temporal import display_duration, display_time
 from tide.labels import value_label
 from tide.presentation import field_label, record_label
 from tide.compiler.normalized import (
@@ -362,6 +363,10 @@ def _format_value(field: NormalizedField, value: Any) -> str:
         return value.astimezone().strftime("%d.%m.%Y %H:%M")
     if isinstance(value, date):
         return value.strftime("%d.%m.%Y")
+    if isinstance(value, time):
+        return display_time(value)
+    if isinstance(value, timedelta):
+        return display_duration(value)
     if isinstance(value, Decimal) and field.metadata.get("format") == "money":
         return f"{value:,.2f}"
     if field.metadata["type"] == "choice":
