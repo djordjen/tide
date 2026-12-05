@@ -20,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Mapping, MutableMapping
 
 from tide.compiler.expressions import EVALUATION_ERRORS, evaluate_expression
-from tide.compiler.normalized import NormalizedEntity, NormalizedField
+from tide.compiler.normalized import NormalizedEntity
 
 Walk = tuple[tuple[str, str], ...]
 """Reference hops from a row: each a reference field and the entity it targets."""
@@ -65,21 +65,6 @@ class CalculatedField:
     name: str
     walks: tuple[Walk, ...]
     steps: tuple[CalculationStep, ...]
-
-
-def is_queryable(field: NormalizedField) -> bool:
-    """Whether a query can ask a database about a field.
-
-    A stored field is a column. A virtual computed field is one only when
-    the compiler marked it: an expression of one value from one row.
-    """
-
-    computed = field.metadata.get("computed")
-    if field.metadata["type"] in {"collection", "file"}:
-        return False
-    if not computed or computed.get("materialization") != "virtual":
-        return True
-    return field.metadata.get("queryable") is not None
 
 
 def calculated_fields(
