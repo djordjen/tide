@@ -598,6 +598,57 @@ document it does not have yet and refuses to exchange or remove the one it
 has. An author who wants a file field frozen outright writes `immutable_when`
 and gets it verbatim.
 
+## Soft delete
+
+Some schemas never remove a row: they mark it. An entity says so once, naming
+the column that carries the mark:
+
+```yaml
+entity: training.Course
+soft_delete: {field: gc_record}
+fields:
+  gc_record: {type: integer, column: GCRecord, readonly: true, write: system}
+```
+
+The field's type decides what the mark means:
+
+| marker type | live when | delete writes |
+|---|---|---|
+| `integer` | the value is null | a random positive integer |
+| `boolean` | the value is null or false | `true` |
+
+The integer value is random on purpose. It is what DevExpress XPO writes into
+`GCRecord`, and XPO-built unique indexes include that column so a deleted row
+cannot block a live one -- which means two deleted rows sharing a code must
+not share a marker. `TIDE294` refuses a marker that does not exist, has
+another type, or is not `readonly`: the mark is the framework's to write.
+
+What the declaration does:
+
+- **Deleted rows are gone on every path** -- browses, lookups, global search,
+  collections, aggregates over collections, summaries, exports, reports, REST
+  and MCP. The compiler derives a row policy from the declaration, so every
+  reader of row policies already honors it. Asking for a deleted record by
+  identity answers *not found*, never *forbidden*.
+- **A reference to a deleted row still names it.** An old attendance must
+  still say which participant it was, so reference displays resolve deleted
+  targets (subject to the real read policies).
+- **A deleted row cannot be newly chosen.** The commit refuses a reference
+  that is changed to point at one, and never re-checks a stored reference
+  that arrives unchanged -- the same rule as `lookup_filter`.
+- **Uniqueness ignores deleted rows.** In a managed database the unique index
+  TIDE creates for such an entity covers live rows only.
+- **Delete writes the mark** instead of removing the row, and increments the
+  concurrency token as a save would. The declared `on_delete` contract still
+  governs: a live referencer restricts, cascades or is nulled as declared,
+  while a referencer that is itself already deleted does none of those. A
+  cascade reaching a child entity with no marker removes that child
+  physically -- the declaration is per entity. The audit trail records a
+  delete.
+
+There is no restore, no purge and no "show deleted" view. `datetime` markers
+(`deleted_at`) are not accepted yet.
+
 ## Schema evolution
 
 Alembic executes migrations but does not decide model semantics. TIDE must

@@ -71,6 +71,8 @@ The v0.1 compiler checks:
 - `lookup_filter` declarations: reference fields only (`TIDE293`), with the
   expression validated as a boolean over the *target* entity's fields and
   `$` parameters refused;
+- `soft_delete` declarations: the marker field must exist, be an `integer`
+  or a `boolean`, and be `readonly` (`TIDE294`);
 - explicit inline-editor layouts: each row has at most two fields, every
   editable column appears exactly once, and computed, read-only, or hidden
   fields cannot be placed in the editor;
