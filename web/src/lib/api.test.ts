@@ -314,3 +314,68 @@ describe("a mass update request", () => {
     })
   })
 })
+
+describe("a view's named filter on the wire", () => {
+  // The filter travels as its name. The server holds what it says, so a
+  // body never carries an expression -- and carries no key at all when no
+  // filter is chosen.
+  const view = {
+    view: "sales.Invoice.browse",
+    resource_path: "/api/v1/invoices",
+    query_path: "/api/v1/invoices/_query",
+    export_formats: ["csv"],
+  } as unknown as TideBrowsePresentation
+  const chosen = { view: "sales.Invoice.browse", name: "attention" }
+
+  const capture = () => {
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string | URL, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return Promise.resolve(
+          new Response(JSON.stringify({ values: [], truncated: false }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        )
+      }),
+    )
+    return bodies
+  }
+
+  it("rides a distinct-values ask beside the conditions", async () => {
+    const bodies = capture()
+    const api = new TideApi("token")
+
+    await api.distinct(view, "status", [], chosen)
+    await api.distinct(view, "status", [])
+
+    expect(bodies[0]).toEqual({
+      field: "status",
+      filters: [],
+      named_filter: chosen,
+    })
+    expect(bodies[1]).toEqual({ field: "status", filters: [] })
+  })
+
+  it("rides an export as the name alone, the view being already there", async () => {
+    const bodies = capture()
+    const api = new TideApi("token")
+
+    await api.exportBrowse(view, "csv", [], [], "attention")
+    await api.exportBrowse(view, "csv", [], [])
+
+    expect(bodies[0]).toEqual({
+      view: "sales.Invoice.browse",
+      filters: [],
+      sort: [],
+      named_filter: "attention",
+    })
+    expect(bodies[1]).toEqual({
+      view: "sales.Invoice.browse",
+      filters: [],
+      sort: [],
+    })
+  })
+})

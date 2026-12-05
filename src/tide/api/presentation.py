@@ -11,7 +11,6 @@ from tide.services.records import MASS_UPDATE_TARGET_LIMIT
 from tide.api.contracts import (
     TideBrowseMassUpdate,
     TideBrowsePresentation,
-    TideFilterInput,
     TideFormPresentation,
     TidePresentationColumn,
     TideValueLabel,
@@ -90,8 +89,13 @@ def build_presentation_manifest(
     export_formats: tuple[str, ...] = (),
     report_formats: tuple[str, ...] = ("csv", "html"),
     path_readable: Callable[[str, Mapping[str, Any]], bool] | None = None,
+    filter_usable: Callable[[str, str], bool] | None = None,
 ) -> TidePresentationManifest:
     """Build the safe presentation subset available to one principal.
+
+    ``filter_usable`` answers whether a query naming (view, filter) would be
+    accepted for this principal -- the records service's own resolver, so a
+    filter is never offered that the server would then refuse.
 
     ``path_readable`` answers whether this principal may read everything a
     reference-path field passes through. The session's capability lists
@@ -168,10 +172,7 @@ def build_presentation_manifest(
             filters = {
                 name: named_filter
                 for name, named_filter in browse_named_filters(view).items()
-                if all(
-                    condition.field in readable
-                    for condition in named_filter.conditions
-                )
+                if filter_usable is None or filter_usable(view.name, name)
             }
             views[view.name] = TideBrowsePresentation(
                 view=view.name,
@@ -212,14 +213,6 @@ def build_presentation_manifest(
                     TidePresentationNamedFilter(
                         name=named_filter.name,
                         label=named_filter.label,
-                        conditions=tuple(
-                            TideFilterInput(
-                                field=condition.field,
-                                operator=condition.operator,
-                                value=condition.value,
-                            )
-                            for condition in named_filter.conditions
-                        ),
                     )
                     for named_filter in filters.values()
                 ),

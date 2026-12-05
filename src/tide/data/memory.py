@@ -205,10 +205,25 @@ class InMemoryRepository:
                 _apply_relationship_plan(entity, record, relationships, depth=0)
                 for record in records
             ]
+        follows = relationships is not None and bool(relationships.criteria_paths)
         records = [
             record
             for record in records
-            if all(bool(evaluate_expression(criteria, record, parameters=criteria_parameters)) for criteria in row_criteria)
+            if all(
+                bool(
+                    evaluate_expression(
+                        criteria,
+                        # The criteria read the row with its references
+                        # followed; the row that is returned keeps them as
+                        # the identities they are stored as.
+                        self._criteria_subject(record, relationships)
+                        if follows and relationships is not None
+                        else record,
+                        parameters=criteria_parameters,
+                    )
+                )
+                for criteria in row_criteria
+            )
         ]
         if relationships is not None and relationships.reference_paths:
             # Path fields are resolved onto each row before any filter, sort
@@ -223,6 +238,58 @@ class InMemoryRepository:
                 record for record in records if matches_filter(record, condition)
             ]
         return records
+
+    def _criteria_subject(
+        self,
+        record: Mapping[str, Any],
+        plan: RelationshipLoadPlan,
+    ) -> dict[str, Any]:
+        """A copy of ``record`` in which the criteria's references are rows.
+
+        A stored row holds a reference as an identity, and an expression
+        that walks ``customer.name`` needs the customer. Each declared walk
+        is followed hop by hop -- through a loaded collection into every
+        item -- and a target its read criteria refuse is as absent as one
+        that was never there, which is what the SQL adapter's join answers.
+        """
+
+        subject = deepcopy(dict(record))
+        for hops in plan.criteria_paths:
+            self._follow(subject, hops, plan)
+        return subject
+
+    def _follow(
+        self,
+        current: dict[str, Any],
+        hops: tuple[tuple[str, str], ...],
+        plan: RelationshipLoadPlan,
+    ) -> None:
+        if not hops:
+            return
+        (name, target), rest = hops[0], hops[1:]
+        value = current.get(name)
+        if value is None:
+            return
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                if isinstance(item, dict):
+                    self._follow(item, rest, plan)
+            return
+        if not isinstance(value, dict):
+            stored = self._records.get(target, {}).get(value)
+            if stored is None or not all(
+                bool(
+                    evaluate_expression(
+                        expression, stored, parameters=plan.criteria_parameters
+                    )
+                )
+                for expression in plan.criteria_for_entity(target)
+            ):
+                current[name] = None
+                return
+            value = deepcopy(stored)
+            current[name] = value
+        self._follow(value, rest, plan)
 
     def _reference_path_value(
         self,

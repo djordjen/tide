@@ -1168,6 +1168,13 @@ class TideApp(App[None]):
             # Only the first batch asks: the answers describe the whole
             # filtered set, so scrolling further changes nothing they say.
             summaries=self.summaries if cursor is None else (),
+            # The view's filter travels as its name; the service applies the
+            # declared expression, whatever it says.
+            named_filter=(
+                (self.view.name, self._filter_name)
+                if self._filter_name is not None
+                else None
+            ),
         )
         self._query_loading = True
         self._update_browse_status()
@@ -1427,8 +1434,6 @@ class TideApp(App[None]):
             filters.append(
                 FilterCondition(self.search_field, "contains", self._search_text)
             )
-        if self._filter_name is not None:
-            filters.extend(self.named_filters[self._filter_name].conditions)
         return tuple(filters)
 
     def _query_summary(self) -> str:

@@ -46,6 +46,7 @@ import type { TideApi } from "@/lib/api"
 import type {
   TideBrowsePresentation,
   TideFilterInput,
+  TideNamedFilterRef,
   TidePresentationColumn,
   TidePresentationFormField,
   TidePresentationManifest,
@@ -71,6 +72,8 @@ export interface GridColumnFilters {
   active: Record<string, ColumnFilterState>
   /** Every active condition except the named column's own filter. */
   conditionsExcept: (field: string) => TideFilterInput[]
+  /** The chosen named filter; every funnel's list is drawn under it. */
+  namedFilter: TideNamedFilterRef | null
   onApply: (field: string, filter: ColumnFilterState | null) => void
 }
 
@@ -697,6 +700,7 @@ export function TideDataGrid({
                     otherConditions={columnFilters.conditionsExcept(
                       column.name,
                     )}
+                    namedFilter={columnFilters.namedFilter}
                     onApply={(filter) =>
                       columnFilters.onApply(column.name, filter)
                     }

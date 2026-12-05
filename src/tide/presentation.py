@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Mapping
 
@@ -22,7 +21,6 @@ from tide.appearance import (
     RecordAppearance as RecordAppearance,
     record_appearance as record_appearance,
 )
-from tide.data import FilterCondition
 from tide.display import (
     display_fields as display_fields,
     display_value as display_value,
@@ -32,11 +30,14 @@ from tide.display import (
 
 @dataclass(frozen=True, slots=True)
 class BrowseNamedFilter:
-    """One queryable named filter exposed by a compiled browse view."""
+    """One named filter a compiled browse view declares.
+
+    Only what a renderer shows. The criteria is an expression the records
+    service applies when a query names the filter; no renderer reads it.
+    """
 
     name: str
     label: str
-    conditions: tuple[FilterCondition, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -509,63 +510,18 @@ def browse_filterable_fields(
 def browse_named_filters(
     view: ResolvedView,
 ) -> dict[str, BrowseNamedFilter]:
-    """Compile direct-comparison named filters for renderer query controls."""
+    """Every named filter a browse view declares, for a renderer's control."""
 
     result: dict[str, BrowseNamedFilter] = {}
     for name, filter_data in view.data.get("filters", {}).items():
-        criteria = filter_data.get("criteria")
-        if not isinstance(criteria, str):
-            continue
-        try:
-            conditions = _criteria_conditions(criteria)
-        except ValueError:
+        if not isinstance(filter_data.get("criteria"), str):
             continue
         identifier = str(name)
         result[identifier] = BrowseNamedFilter(
             name=identifier,
             label=str(filter_data.get("label") or _humanize(identifier)),
-            conditions=conditions,
         )
     return result
-
-
-def _criteria_conditions(criteria: str) -> tuple[FilterCondition, ...]:
-    try:
-        expression = ast.parse(criteria, mode="eval").body
-    except SyntaxError as error:
-        raise ValueError("named filter has invalid syntax") from error
-    clauses = (
-        tuple(expression.values)
-        if isinstance(expression, ast.BoolOp) and isinstance(expression.op, ast.And)
-        else (expression,)
-    )
-    return tuple(_comparison_condition(clause) for clause in clauses)
-
-
-def _comparison_condition(expression: ast.expr) -> FilterCondition:
-    if (
-        not isinstance(expression, ast.Compare)
-        or len(expression.ops) != 1
-        or len(expression.comparators) != 1
-        or not isinstance(expression.left, ast.Name)
-    ):
-        raise ValueError("named filters must use direct field comparisons")
-    operators: dict[type[ast.cmpop], str] = {
-        ast.Eq: "eq",
-        ast.NotEq: "ne",
-        ast.Lt: "lt",
-        ast.LtE: "lte",
-        ast.Gt: "gt",
-        ast.GtE: "gte",
-    }
-    operator = operators.get(type(expression.ops[0]))
-    if operator is None:
-        raise ValueError("named filter comparison is not queryable")
-    try:
-        value = ast.literal_eval(expression.comparators[0])
-    except (ValueError, TypeError) as error:
-        raise ValueError("named filter value must be a literal") from error
-    return FilterCondition(expression.left.id, operator, value)
 
 
 def _compact_form_groups(

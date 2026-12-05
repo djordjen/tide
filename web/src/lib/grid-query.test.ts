@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest"
 import type { TideBrowsePresentation } from "@/lib/contracts"
 import {
   columnFilterConditions,
+  gridNamedFilter,
   gridStateFilters,
   tileSummaries,
 } from "@/lib/grid-query"
@@ -17,13 +18,7 @@ const VIEW = {
   view: "sales.Invoice.browse",
   entity: "sales.Invoice",
   identity_field: "id",
-  named_filters: [
-    {
-      name: "drafts",
-      label: "Drafts",
-      conditions: [{ field: "status", operator: "eq", value: "draft" }],
-    },
-  ],
+  named_filters: [{ name: "drafts", label: "Drafts" }],
   summaries: [
     { field: "number", function: "count" },
     { field: "total", function: "sum" },
@@ -31,7 +26,9 @@ const VIEW = {
 } as unknown as TideBrowsePresentation
 
 describe("the one filter composition", () => {
-  it("lays the named filter's conditions before the column filters", () => {
+  it("carries the column filters and nothing of the named filter", () => {
+    // What a named filter says is an expression only the server holds; the
+    // conditions are the column filters alone, whichever filter is chosen.
     expect(
       gridStateFilters(VIEW, {
         filterName: "drafts",
@@ -39,10 +36,21 @@ describe("the one filter composition", () => {
           currency: { kind: "values", values: ["EUR", null] },
         },
       }),
-    ).toEqual([
-      { field: "status", operator: "eq", value: "draft" },
-      { field: "currency", operator: "in", value: ["EUR", null] },
-    ])
+    ).toEqual([{ field: "currency", operator: "in", value: ["EUR", null] }])
+  })
+
+  it("names the chosen filter beside the view that declares it", () => {
+    expect(gridNamedFilter(VIEW, "drafts")).toEqual({
+      view: "sales.Invoice.browse",
+      name: "drafts",
+    })
+  })
+
+  it("names nothing for the unfiltered choice or a filter not on offer", () => {
+    // A saved view may remember a filter this principal is no longer
+    // offered; asking for it would be asking for a refusal.
+    expect(gridNamedFilter(VIEW, "all")).toBeNull()
+    expect(gridNamedFilter(VIEW, "retired")).toBeNull()
   })
 
   it("means everything when no named filter is chosen", () => {

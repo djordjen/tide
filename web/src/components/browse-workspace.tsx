@@ -76,6 +76,7 @@ import {
   type TideFormErrors,
 } from "@/lib/form-draft"
 import {
+  gridNamedFilter,
   gridStateFilters,
   type ColumnFilterState,
 } from "@/lib/grid-query"
@@ -246,12 +247,18 @@ export function BrowseWorkspace({
     () => composeFilters(),
     [composeFilters],
   )
+  // The named filter travels as its name: the server holds what it says.
+  const namedFilter = useMemo(
+    () => gridNamedFilter(view, filterName),
+    [filterName, view],
+  )
 
   const query = useInfiniteQuery({
     queryKey: [
       "browse",
       view.view,
       filters,
+      namedFilter?.name ?? null,
       sort,
       view.page_size,
     ],
@@ -267,6 +274,7 @@ export function BrowseWorkspace({
           // The manifest already filtered the declaration to columns this
           // principal can read, so what it says to ask is safe to ask.
           ...(view.summaries?.length ? { summaries: view.summaries } : {}),
+          ...(namedFilter ? { named_filter: namedFilter } : {}),
         },
         signal,
       ),
@@ -301,6 +309,7 @@ export function BrowseWorkspace({
       // its own, whatever kind its own is, so an applied filter can be
       // widened from its popup.
       conditionsExcept: (field: string) => composeFilters(field),
+      namedFilter,
       onApply: (field: string, filter: ColumnFilterState | null) =>
         setColumnFilters((current) => {
           const next = { ...current }
@@ -312,7 +321,7 @@ export function BrowseWorkspace({
           return next
         }),
     }),
-    [columnFilters, composeFilters],
+    [columnFilters, composeFilters, namedFilter],
   )
 
   const identityOf = useCallback(
@@ -1110,6 +1119,7 @@ export function BrowseWorkspace({
             view={view}
             filters={filters}
             sort={sort}
+            namedFilter={namedFilter?.name ?? null}
           />
 
           <Button

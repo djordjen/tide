@@ -87,7 +87,11 @@ def test_client_connects_and_reports_server_authorized_capabilities() -> None:
     assert invoice_view.query_path == "/api/v1/invoices/_query"
     assert invoice_view.search_field == "number"
     assert invoice_view.columns[-1].alignment == "right"
-    assert invoice_view.named_filters[0].conditions[0].value == "draft"
+    assert [(item.name, item.label) for item in invoice_view.named_filters] == [
+        ("drafts", "Draft invoices"),
+        ("high_value", "High-value invoices"),
+        ("attention", "Needs attention"),
+    ]
 
 
 def test_client_round_trips_types_mutations_versions_and_actions() -> None:

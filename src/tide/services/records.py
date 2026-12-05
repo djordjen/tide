@@ -637,6 +637,123 @@ class RecordsService:
             )
         return self.lookup_criteria(owner_name, field_name)
 
+    def _resolve_named_filter(
+        self,
+        queried_entity: str,
+        reference: tuple[str, str],
+        context: RequestContext,
+    ) -> tuple[str, ...]:
+        """Turn (view, filter name) into that filter's declared criteria.
+
+        The same two refusals every query door already maps. A reference
+        that names no declared filter of a browse over the queried entity is
+        a bad query (``QueryFieldError``); one whose expression reads a
+        value this principal may not is theirs neither to see nor to ask
+        about (``AuthorizationError``) -- narrowing by a hidden value says
+        which rows hold it, which is reading it.
+        """
+
+        view_name, filter_name = reference
+        view = self.model.views.get(view_name)
+        if view is None or view.kind != "browse":
+            raise QueryFieldError(f"unknown browse view {view_name!r}")
+        if str(view.entity) != queried_entity:
+            raise QueryFieldError(
+                f"view {view_name!r} does not browse {queried_entity}"
+            )
+        declared = view.data.get("filters", {}).get(filter_name)
+        criteria = declared.get("criteria") if isinstance(declared, Mapping) else None
+        if not isinstance(criteria, str):
+            raise QueryFieldError(
+                f"view {view_name!r} declares no filter {filter_name!r}"
+            )
+        if not self._expression_readable(queried_entity, criteria, context):
+            raise AuthorizationError(
+                f"named filter {filter_name!r} reads a value that cannot be "
+                "used to filter"
+            )
+        return (criteria,)
+
+    def named_filter_usable(
+        self,
+        view_name: str,
+        filter_name: str,
+        context: RequestContext,
+    ) -> bool:
+        """Whether a query naming this filter would be accepted.
+
+        What a manifest asks before offering the filter, answered by the
+        resolver itself so the offer and the query cannot disagree.
+        """
+
+        view = self.model.views.get(view_name)
+        if view is None:
+            return False
+        try:
+            self._resolve_named_filter(
+                str(view.entity), (view_name, filter_name), context
+            )
+        except (QueryFieldError, AuthorizationError):
+            return False
+        return True
+
+    def _expression_readable(
+        self,
+        entity_name: str,
+        expression: str,
+        context: RequestContext,
+    ) -> bool:
+        """Whether this principal may read every value an expression reads."""
+
+        for path in _expression_paths(expression):
+            current = self.model.entity(entity_name)
+            for index, part in enumerate(path):
+                field = current.fields.get(part)
+                if field is None:
+                    # ``null``, ``true`` and their like are names too.
+                    break
+                if not self.security.can_read_field(current.name, part, context):
+                    return False
+                declared_path = field.metadata.get("reference_path")
+                if declared_path is not None and not self.reference_path_readable(
+                    current.name, declared_path, context
+                ):
+                    return False
+                if field.target_entity is None:
+                    break
+                last = index == len(path) - 1
+                if last and field.metadata["type"] != "collection":
+                    # Comparing a reference is reading the identity it
+                    # stores, which the field's own permission covers.
+                    break
+                target = self.model.entity(field.target_entity)
+                if not self.security.can_access_entity(target, "read", context):
+                    return False
+                current = target
+        return True
+
+    def _query_criteria(
+        self,
+        entity_name: str,
+        lookup_source: tuple[str, str] | None,
+        named_filter: tuple[str, str] | None,
+        context: RequestContext,
+    ) -> tuple[str, ...]:
+        """The declared criteria a query asked for by name, resolved."""
+
+        return (
+            *(
+                self._resolve_lookup_source(entity_name, lookup_source)
+                if lookup_source is not None
+                else ()
+            ),
+            *(
+                self._resolve_named_filter(entity_name, named_filter, context)
+                if named_filter is not None
+                else ()
+            ),
+        )
+
     def lookup_records(
         self,
         entity_name: str,
@@ -856,10 +973,8 @@ class RecordsService:
                     f"{request.function} cannot summarize {field_type} "
                     f"field {request.field!r}"
                 )
-        criteria = (
-            self._resolve_lookup_source(entity_name, query.lookup_source)
-            if query.lookup_source is not None
-            else ()
+        criteria = self._query_criteria(
+            entity_name, query.lookup_source, query.named_filter, context
         )
         normalized_filters = tuple(
             _normalize_filter(self.model, entity, condition)
@@ -913,6 +1028,7 @@ class RecordsService:
                 entity_name,
                 context,
                 operations=("list",),
+                criteria=criteria,
             ),
         )
         policy_cache: dict[tuple[str, Any], dict[str, Any]] = {}
@@ -1022,6 +1138,7 @@ class RecordsService:
         context: RequestContext,
         *,
         limit: int = 200,
+        named_filter: tuple[str, str] | None = None,
     ) -> DistinctValues:
         """The column's distinct values under the caller's conditions.
 
@@ -1045,16 +1162,23 @@ class RecordsService:
             _normalize_filter(self.model, entity, condition)
             for condition in filters
         )
+        # The list a funnel offers is drawn from the rows the grid shows, so
+        # the view's chosen filter narrows it exactly as it narrows the page.
+        criteria = self._query_criteria(entity_name, None, named_filter, context)
         values, truncated = self.repository.distinct(
             entity_name,
             field_name,
             filters=normalized,
-            row_criteria=self.security.row_criteria(entity_name, "list"),
+            row_criteria=(
+                *self.security.row_criteria(entity_name, "list"),
+                *criteria,
+            ),
             criteria_parameters=self.security.policy_parameters(context),
             relationships=self._relationship_plan(
                 entity_name,
                 context,
                 operations=("list",),
+                criteria=criteria,
             ),
             limit=limit,
         )
@@ -1125,6 +1249,7 @@ class RecordsService:
                 entity_name,
                 context,
                 operations=("list",),
+                criteria=criteria,
             ),
         )
         results: list[tuple[SummaryRequest, Any]] = []
@@ -2209,9 +2334,21 @@ class RecordsService:
         context: RequestContext,
         *,
         operations: tuple[str, ...],
+        criteria: tuple[str, ...] = (),
     ) -> RelationshipLoadPlan:
+        """What a read of ``entity_name`` loads beside its own rows.
+
+        ``criteria`` are the declared rules this one query added by name --
+        a lookup filter, a view's named filter. A collection they count is
+        loaded whoever is asking, the way a policy's is, and the references
+        they walk are named so a repository holding plain rows can follow
+        them.
+        """
+
         loads: dict[tuple[str, str], RelationshipLoad] = {}
         visited: set[tuple[str, tuple[str, ...]]] = set()
+        declared_edges = _criteria_collection_edges(self.model, entity_name, criteria)
+        declared_walks = _criteria_reference_walks(self.model, entity_name, criteria)
 
         def visit(current_name: str, policy_operations: tuple[str, ...]) -> None:
             visit_key = current_name, policy_operations
@@ -2219,7 +2356,7 @@ class RecordsService:
                 return
             visited.add(visit_key)
             current = self.model.entity(current_name)
-            required = _policy_collection_edges(
+            required = declared_edges | _policy_collection_edges(
                 self.model,
                 self.security,
                 current_name,
@@ -2246,9 +2383,9 @@ class RecordsService:
 
         visit(entity_name, operations)
         entity_criteria = tuple(
-            (candidate, criteria)
+            (candidate, read_criteria)
             for candidate in self.model.entities
-            if (criteria := self.security.row_criteria(candidate, "read"))
+            if (read_criteria := self.security.row_criteria(candidate, "read"))
         )
         return RelationshipLoadPlan(
             loads=tuple(loads.values()),
@@ -2265,6 +2402,7 @@ class RecordsService:
                 for field in self.model.entity(entity_name).fields.values()
                 if field.metadata.get("reference_path") is not None
             ),
+            criteria_paths=declared_walks,
             criteria_parameters=self.security.policy_parameters(context),
             max_depth=self.relationship_max_depth,
             max_items=self.relationship_max_items,
@@ -2679,19 +2817,65 @@ def _policy_collection_edges(
 ) -> set[tuple[str, str]]:
     edges: set[tuple[str, str]] = set()
     for operation in operations:
-        for criteria in security.row_criteria(entity_name, operation):
-            for path in _expression_paths(criteria):
-                current = model.entity(entity_name)
-                for part in path:
-                    field = current.fields.get(part)
-                    if field is None:
-                        break
-                    if field.metadata["type"] == "collection":
-                        edges.add((current.name, field.name))
-                    if field.target_entity is None:
-                        break
-                    current = model.entity(field.target_entity)
+        edges |= _criteria_collection_edges(
+            model, entity_name, security.row_criteria(entity_name, operation)
+        )
     return edges
+
+
+def _criteria_collection_edges(
+    model: ApplicationModel,
+    entity_name: str,
+    criteria: Sequence[str],
+) -> set[tuple[str, str]]:
+    """Every (entity, collection field) these expressions pass through."""
+
+    edges: set[tuple[str, str]] = set()
+    for expression in criteria:
+        for path in _expression_paths(expression):
+            current = model.entity(entity_name)
+            for part in path:
+                field = current.fields.get(part)
+                if field is None:
+                    break
+                if field.metadata["type"] == "collection":
+                    edges.add((current.name, field.name))
+                if field.target_entity is None:
+                    break
+                current = model.entity(field.target_entity)
+    return edges
+
+
+def _criteria_reference_walks(
+    model: ApplicationModel,
+    entity_name: str,
+    criteria: Sequence[str],
+) -> tuple[tuple[tuple[str, str], ...], ...]:
+    """The relationship hops each expression makes past a reference.
+
+    Only a walk that goes *through* a reference is worth naming: a
+    collection is already loaded as rows, and a reference that is merely
+    compared is read as the identity it stores.
+    """
+
+    walks: set[tuple[tuple[str, str], ...]] = set()
+    for expression in criteria:
+        for path in _expression_paths(expression):
+            current = model.entity(entity_name)
+            hops: list[tuple[str, str]] = []
+            through_reference = False
+            for part in path[:-1]:
+                field = current.fields.get(part)
+                if field is None or field.target_entity is None:
+                    break
+                hops.append((field.name, field.target_entity))
+                through_reference = (
+                    through_reference or field.metadata["type"] == "reference"
+                )
+                current = model.entity(field.target_entity)
+            if through_reference:
+                walks.add(tuple(hops))
+    return tuple(sorted(walks))
 
 
 def _attribute_parts(node: ast.Attribute) -> tuple[str, ...]:

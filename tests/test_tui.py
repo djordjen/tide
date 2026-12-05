@@ -846,6 +846,16 @@ def test_textual_browse_search_named_filters_and_sorting() -> None:
             await _wait_until(pilot, lambda: table.row_count == 0)
             assert table.row_count == 0
 
+            # An ``or`` -- five drafts and the one posted invoice over two
+            # thousand -- paged three at a time, so the second batch's
+            # cursor has to continue under the same named filter.
+            app.query_one("#named-filter", Select).value = "attention"
+            await _wait_until(pilot, lambda: table.row_count == 6)
+            assert table.row_count == 6
+            assert sorted(
+                {str(table.get_row_at(index)[4]) for index in range(6)}
+            ) == ["Draft", "Posted"]
+
             clear_button.press()
             await _wait_until(pilot, lambda: table.row_count == 9)
             assert table.row_count == 9

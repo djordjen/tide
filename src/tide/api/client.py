@@ -18,6 +18,7 @@ from tide.api.contracts import (
     TideDistinctInput,
     TideFilterInput,
     TideLookupSource,
+    TideNamedFilterRef,
     TideMassUpdateResult,
     TidePresentationManifest,
     TideQueryInput,
@@ -322,13 +323,23 @@ class TideApiClient:
                 if query.lookup_source is not None
                 else None
             ),
+            named_filter=(
+                TideNamedFilterRef(
+                    view=query.named_filter[0],
+                    name=query.named_filter[1],
+                )
+                if query.named_filter is not None
+                else None
+            ),
         )
         body = payload.model_dump(mode="json")
+        # Absent, not null: a server from before either key existed forbids
+        # unknown keys, and a query that names neither must stay
+        # byte-identical to what it always sent.
         if payload.lookup_source is None:
-            # Absent, not null: a server from before the edge existed
-            # forbids unknown keys, and a query that names no edge must
-            # stay byte-identical to what it always sent.
             body.pop("lookup_source", None)
+        if payload.named_filter is None:
+            body.pop("named_filter", None)
         response = self._request(
             "POST",
             f"{resource}/_query",
@@ -360,6 +371,8 @@ class TideApiClient:
         entity_name: str,
         field_name: str,
         filters: tuple[FilterCondition, ...] = (),
+        *,
+        named_filter: tuple[str, str] | None = None,
     ) -> DistinctValues:
         """One column's bounded distinct values, typed the way records are."""
 
@@ -375,12 +388,20 @@ class TideApiClient:
                 )
                 for item in filters
             ),
+            named_filter=(
+                TideNamedFilterRef(view=named_filter[0], name=named_filter[1])
+                if named_filter is not None
+                else None
+            ),
         )
+        distinct_body = payload.model_dump(mode="json")
+        if payload.named_filter is None:
+            distinct_body.pop("named_filter", None)
         response = self._request(
             "POST",
             f"{resource}/_distinct",
             expected=(200,),
-            json=payload.model_dump(mode="json"),
+            json=distinct_body,
         )
         body = self._json_object(response)
         raw_values = body.get("values")

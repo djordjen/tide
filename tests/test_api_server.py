@@ -273,29 +273,12 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             # what one stands for; a total has none.
             "values": [],
         }
+        # A name and a label, and nothing of what the filter says: the
+        # expression stays on the server and a query names the filter.
         assert invoice_view["named_filters"] == [
-            {
-                "name": "drafts",
-                "label": "Draft invoices",
-                "conditions": [
-                    {
-                        "field": "status",
-                        "operator": "eq",
-                        "value": "draft",
-                    }
-                ],
-            },
-            {
-                "name": "high_value",
-                "label": "High-value invoices",
-                "conditions": [
-                    {
-                        "field": "total",
-                        "operator": "gte",
-                        "value": 10000,
-                    }
-                ],
-            },
+            {"name": "drafts", "label": "Draft invoices"},
+            {"name": "high_value", "label": "High-value invoices"},
+            {"name": "attention", "label": "Needs attention"},
         ]
         invoice_form = manifest["forms"]["sales.Invoice.edit"]
         assert invoice_form["entity"] == "sales.Invoice"

@@ -14,6 +14,7 @@ import type {
   TideBrowsePresentation,
   TideDistinctValue,
   TideFilterInput,
+  TideNamedFilterRef,
   TidePresentationColumn,
 } from "@/lib/contracts"
 import { formatCellValue } from "@/lib/format"
@@ -41,6 +42,8 @@ interface ColumnValueFilterProps {
   active: ColumnFilterState | null
   /** Every active condition except this column's own. */
   otherConditions: TideFilterInput[]
+  /** The grid's chosen named filter, which narrows the list too. */
+  namedFilter: TideNamedFilterRef | null
   onApply: (filter: ColumnFilterState | null) => void
 }
 
@@ -67,6 +70,7 @@ export function ColumnValueFilter({
   column,
   active,
   otherConditions,
+  namedFilter,
   onApply,
 }: ColumnValueFilterProps) {
   const family = funnelFamily(column.field_type)
@@ -91,7 +95,12 @@ export function ColumnValueFilter({
     setFailed(false)
     setSearch("")
     try {
-      const answer = await api.distinct(view, column.name, otherConditions)
+      const answer = await api.distinct(
+        view,
+        column.name,
+        otherConditions,
+        namedFilter,
+      )
       setLoaded({ values: answer.values, truncated: answer.truncated })
       // No filter means everything is chosen; an applied one arrives as
       // it was applied.

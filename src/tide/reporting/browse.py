@@ -26,7 +26,12 @@ from tide.compiler.normalized import (
 )
 from tide.data import FilterCondition, QuerySpec, SortField, SummaryRequest
 from tide.labels import humanize
-from tide.presentation import browse_columns, field_alignment, field_label
+from tide.presentation import (
+    browse_columns,
+    browse_named_filters,
+    field_alignment,
+    field_label,
+)
 from tide.runtime import RequestContext
 from tide.runtime.errors import AuthorizationError, TideRuntimeError
 from tide.services.records import RecordsService
@@ -111,8 +116,15 @@ class BrowseExportService:
         filters: tuple[FilterCondition, ...],
         sort: tuple[SortField, ...],
         context: RequestContext,
+        *,
+        named_filter: str | None = None,
     ) -> BrowseExport:
-        """Walk one browse query to the cap and describe what was walked."""
+        """Walk one browse query to the cap and describe what was walked.
+
+        ``named_filter`` is one of the view's own declared filters, by name:
+        the file holds what the grid held, so it is narrowed the way the
+        grid was.
+        """
 
         view = self.model.views.get(view_name)
         if view is None or view.kind != "browse":
@@ -136,6 +148,7 @@ class BrowseExportService:
             if name in columns
         )
         asked = declared if counting in declared else declared + (counting,)
+        chosen = (view_name, named_filter) if named_filter is not None else None
 
         page = self.records.query_page(
             entity.name,
@@ -144,6 +157,7 @@ class BrowseExportService:
                 sort=sort,
                 limit=PAGE_SIZE,
                 summaries=asked,
+                named_filter=chosen,
             ),
             context,
         )
@@ -189,6 +203,7 @@ class BrowseExportService:
                     sort=sort,
                     limit=PAGE_SIZE,
                     cursor=page.next_cursor,
+                    named_filter=chosen,
                 ),
                 context,
             )
@@ -208,6 +223,13 @@ class BrowseExportService:
                     filters,
                     sort,
                     context,
+                    # Reaching here means the query accepted the name, so
+                    # the view declares it.
+                    named_filter=(
+                        browse_named_filters(view)[named_filter].label
+                        if named_filter is not None
+                        else None
+                    ),
                     generated=generated,
                     rows=len(rows),
                     total=total,
@@ -263,6 +285,7 @@ class BrowseExportService:
         sort: tuple[SortField, ...],
         context: RequestContext,
         *,
+        named_filter: str | None = None,
         generated: datetime,
         rows: int,
         total: int,
@@ -273,6 +296,9 @@ class BrowseExportService:
             f"{self.model.name} - {title}",
             f"Exported {generated.strftime('%Y-%m-%d %H:%M')} UTC",
         ]
+        if named_filter is not None:
+            # The label the person picked, not the expression behind it.
+            lines.append(f"Filter: {named_filter}")
         for condition in filters:
             # A condition on a column this principal cannot read cannot reach
             # here: `_require_queryable_field` refuses it before the query

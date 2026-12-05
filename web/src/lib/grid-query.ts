@@ -8,6 +8,7 @@
 import type {
   TideBrowsePresentation,
   TideFilterInput,
+  TideNamedFilterRef,
   TideSummaryRequest,
 } from "@/lib/contracts"
 
@@ -51,18 +52,37 @@ export function columnFilterConditions(
   return conditions
 }
 
+/**
+ * The conditions a grid state contributes: its column filters. The named
+ * filter is not among them -- what it means is an expression the server
+ * holds, so it travels as a name (`gridNamedFilter`), never as conditions.
+ */
 export function gridStateFilters(
-  view: TideBrowsePresentation,
+  _view: TideBrowsePresentation,
   state: GridFilterState,
 ): TideFilterInput[] {
-  const named = view.named_filters.find(
-    (candidate) => candidate.name === state.filterName,
-  )
-  const result: TideFilterInput[] = [...(named?.conditions ?? [])]
+  const result: TideFilterInput[] = []
   for (const [field, filter] of Object.entries(state.columnFilters)) {
     result.push(...columnFilterConditions(field, filter))
   }
   return result
+}
+
+/**
+ * The chosen named filter as a request names it, or null for the
+ * unfiltered choice -- and for a name the manifest does not offer, which
+ * is what a saved view remembers after a filter is retired or a
+ * permission is withdrawn. Asking for that would be asking for a refusal.
+ */
+export function gridNamedFilter(
+  view: TideBrowsePresentation,
+  filterName: string,
+): TideNamedFilterRef | null {
+  return view.named_filters.some(
+    (candidate) => candidate.name === filterName,
+  )
+    ? { view: view.view, name: filterName }
+    : null
 }
 
 /**

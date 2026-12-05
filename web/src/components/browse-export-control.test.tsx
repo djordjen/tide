@@ -60,10 +60,23 @@ describe("the browse export control", () => {
     )
 
     await waitFor(() => expect(calls).toHaveLength(1))
-    const [, format, filters, sort] = calls[0]
+    const [, format, filters, sort, namedFilter] = calls[0]
     expect(format).toBe("csv")
     expect(filters).toEqual(FILTERS)
     expect(sort).toEqual([{ field: "number", descending: false }])
+    expect(namedFilter).toBeNull()
+  })
+
+  it("names the grid's chosen filter so the file is narrowed the same way", async () => {
+    const calls: unknown[][] = []
+    renderControl(["csv"], download({ rows: 2, total: 2 }), calls, "drafts")
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Export records" }),
+    )
+
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0][4]).toBe("drafts")
   })
 
   it("says what it got before the reader trusts a capped file", async () => {
@@ -138,6 +151,7 @@ function renderControl(
     total: 1,
   }),
   calls: unknown[][] = [],
+  namedFilter: string | null = null,
 ) {
   const api = {
     exportBrowse: (...args: unknown[]) => {
@@ -151,6 +165,7 @@ function renderControl(
       view={view(formats)}
       filters={FILTERS}
       sort={[{ field: "number", descending: false }]}
+      namedFilter={namedFilter}
     />,
   )
 }

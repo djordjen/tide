@@ -7,6 +7,7 @@ import type {
   TideMassUpdateTarget,
   TideConnection,
   TideDistinctResult,
+  TideNamedFilterRef,
   TideFilterInput,
   TideLocalUser,
   TideLocalUserList,
@@ -587,13 +588,20 @@ export class TideApi {
     view: TideBrowsePresentation,
     field: string,
     filters: TideFilterInput[],
+    namedFilter?: TideNamedFilterRef | null,
     signal?: AbortSignal,
   ): Promise<TideDistinctResult> {
     return this.request<TideDistinctResult>(
       `${view.resource_path}/_distinct`,
       {
         method: "POST",
-        body: JSON.stringify({ field, filters }),
+        body: JSON.stringify({
+          field,
+          filters,
+          // The list is drawn from the rows the grid shows, so the grid's
+          // named filter rides along -- as a key only when one is chosen.
+          ...(namedFilter ? { named_filter: namedFilter } : {}),
+        }),
       },
       signal,
     )
@@ -797,6 +805,7 @@ export class TideApi {
     exportFormat: TideBrowseExportFormat,
     filters: TideFilterInput[],
     sort: TideSortInput[],
+    namedFilter?: string | null,
     signal?: AbortSignal,
   ): Promise<TideBrowseDownload> {
     if (!(view.export_formats ?? []).includes(exportFormat)) {
@@ -809,7 +818,13 @@ export class TideApi {
       `${view.resource_path}/_export/${exportFormat}`,
       {
         method: "POST",
-        body: JSON.stringify({ view: view.view, filters, sort }),
+        body: JSON.stringify({
+          view: view.view,
+          filters,
+          sort,
+          // One of this view's own filters, so the name alone says which.
+          ...(namedFilter ? { named_filter: namedFilter } : {}),
+        }),
       },
       signal,
       "*/*",

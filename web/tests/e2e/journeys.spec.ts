@@ -743,15 +743,75 @@ test("takes the filtered grid away as a file the server built", async ({
   const file = await download
 
   expect(file.suggestedFilename()).toMatch(/^invoices-\d{4}-\d{2}-\d{2}\.csv$/)
-  // The condition the reader chose reached the server, rather than the rows
-  // the grid happened to be holding.
+  // The filter the reader chose reached the server -- by name, since what
+  // it means is the server's to say -- rather than the rows the grid
+  // happened to be holding.
   expect(exports).toEqual([
     {
       view: "sales.Invoice.browse",
-      filters: [{ field: "status", operator: "eq", value: "draft" }],
+      filters: [],
       sort: [],
+      named_filter: "drafts",
     },
   ])
+})
+
+test("narrows the grid by an expression only the server holds", async ({
+  page,
+}) => {
+  // "Needs attention" is `status == 'draft' or total >= 2000`: an `or`,
+  // which no list of conditions can say. The grid never learns what the
+  // filter means. It names it, and the rows, the footer and a funnel's
+  // list all come back narrowed.
+  await signIn(page)
+  await expect(page.getByRole("row", { name: /INV-2026-0001/ })).toBeVisible()
+
+  const queries: Record<string, unknown>[] = []
+  const distincts: Record<string, unknown>[] = []
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith("/invoices/_query")) {
+      queries.push(request.postDataJSON())
+    }
+    if (path.endsWith("/invoices/_distinct")) {
+      distincts.push(request.postDataJSON())
+    }
+  })
+
+  await page.getByRole("button", { name: /All records/ }).click()
+  await page.getByRole("menuitemradio", { name: "Needs attention" }).click()
+
+  // A posted invoice over two thousand is in; a small posted one is out;
+  // the drafts are in. Neither half of the `or` alone gives this set.
+  await expect(page.getByRole("row", { name: /INV-2026-0007/ })).toBeVisible()
+  await expect(page.getByRole("row", { name: /INV-2026-0003/ })).toBeVisible()
+  await expect(
+    page.getByRole("row", { name: /INV-2026-0001/ }),
+  ).toHaveCount(0)
+  await expect(
+    page.getByRole("row", { name: /INV-2026-0005/ }),
+  ).toHaveCount(0)
+
+  const chosen = { view: "sales.Invoice.browse", name: "attention" }
+  expect(queries.at(-1)).toMatchObject({ filters: [], named_filter: chosen })
+
+  // The funnel's list is drawn from the same narrowed rows: nothing
+  // cancelled is among them, so "Cancelled" is not offered.
+  await page.getByRole("button", { name: "Filter Status" }).click()
+  const popover = page.getByRole("dialog", { name: "Status values" })
+  await expect(
+    popover.getByRole("checkbox", { name: "Draft", exact: true }),
+  ).toBeVisible()
+  await expect(
+    popover.getByRole("checkbox", { name: "Posted", exact: true }),
+  ).toBeVisible()
+  await expect(
+    popover.getByRole("checkbox", { name: "Cancelled", exact: true }),
+  ).toHaveCount(0)
+  expect(distincts.at(-1)).toMatchObject({
+    field: "status",
+    named_filter: chosen,
+  })
 })
 
 test("arranges the grid and the server remembers the arrangement", async ({
@@ -838,12 +898,26 @@ test("finds the work again from home", async ({ page }) => {
   await expect(page.getByRole("button", { name: savedName })).toBeVisible()
 
   // Back on Home it is a tile under My views, with its own live count.
+  const tileAsks: Record<string, unknown>[] = []
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/invoices/_query")) {
+      tileAsks.push(request.postDataJSON())
+    }
+  })
   await page.getByRole("button", { name: "Home" }).click()
   const mine = page.getByRole("region", { name: "My views" })
   const savedTile = mine.getByRole("button", {
     name: new RegExp(savedName),
   })
   await expect(savedTile.getByTestId("tile-numbers")).toContainText("Count")
+  // The count is of the saved view's rows, so the tile named the view's
+  // filter the way the browse does -- five drafts, not nine invoices.
+  expect(tileAsks).toContainEqual(
+    expect.objectContaining({
+      limit: 1,
+      named_filter: { view: "sales.Invoice.browse", name: "drafts" },
+    }),
+  )
 
   // The tile opens the browse with the whole state relit: the trigger
   // wears the name, and the rows answer to the saved filter.

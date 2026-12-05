@@ -1649,6 +1649,9 @@ def build_fastapi_app(
             path_readable=lambda entity_name, path: (
                 records.reference_path_readable(entity_name, path, context)
             ),
+            filter_usable=lambda view_name, filter_name: (
+                records.named_filter_usable(view_name, filter_name, context)
+            ),
         )
 
     @app.post(
@@ -2714,6 +2717,11 @@ def _query_endpoint(
                         if payload.lookup_source is not None
                         else None
                     ),
+                    named_filter=(
+                        (payload.named_filter.view, payload.named_filter.name)
+                        if payload.named_filter is not None
+                        else None
+                    ),
                 ),
                 context,
             )
@@ -2962,7 +2970,13 @@ def _export_endpoint(
             sort = tuple(
                 SortField(item.field, item.descending) for item in payload.sort
             )
-            built = exports.build(payload.view, filters, sort, context)
+            built = exports.build(
+                payload.view,
+                filters,
+                sort,
+                context,
+                named_filter=payload.named_filter,
+            )
         except UnknownBrowseView as error:
             # A plain `TideRuntimeError` would be answered 400 by the global
             # handler, and a view that is not there is an absence rather than
@@ -3060,6 +3074,11 @@ def _distinct_endpoint(
                 payload.field,
                 filters,
                 context,
+                named_filter=(
+                    (payload.named_filter.view, payload.named_filter.name)
+                    if payload.named_filter is not None
+                    else None
+                ),
             )
         except QueryFieldError as error:
             raise _bad_request(str(error)) from error

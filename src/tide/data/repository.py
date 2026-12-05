@@ -73,6 +73,10 @@ class QuerySpec:
     # a remote service can forward the edge and let the server's own model
     # answer for the rule.
     lookup_source: tuple[str, str] | None = None
+    # A view's declared filter, as (view name, filter name). Resolved the
+    # same way and for the same reason: what a caller chooses is which
+    # declared rule applies, never the rule's text.
+    named_filter: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +112,11 @@ class RelationshipLoadPlan:
     # The root entity's path fields, so a filter, a sort, a page boundary
     # or a distinct list naming one resolves it instead of refusing it.
     reference_paths: tuple[ReferencePath, ...] = ()
+    # Every relationship walk the root query's declared criteria make,
+    # each as its (field, target entity) hops. A SQL adapter joins from
+    # the expression itself; an adapter evaluating a stored row needs to
+    # be told which identities to follow before the expression reads them.
+    criteria_paths: tuple[tuple[tuple[str, str], ...], ...] = ()
     # Bindings for any ``$`` parameter the entity criteria name, carried with
     # them so hydration evaluates the same predicate the root query did.
     criteria_parameters: Mapping[str, Any] = field(

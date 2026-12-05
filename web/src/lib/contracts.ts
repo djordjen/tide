@@ -257,10 +257,19 @@ export interface TideAttachmentValue {
   content_type: string
 }
 
+/**
+ * A filter the view declares and this principal may ask for. What it
+ * *says* is an expression the server holds; a request names it.
+ */
 export interface TidePresentationNamedFilter {
   name: string
   label: string
-  conditions: TideFilterInput[]
+}
+
+/** A view's declared filter, named beside the view that declares it. */
+export interface TideNamedFilterRef {
+  view: string
+  name: string
 }
 
 export interface TideSummaryRequest {
@@ -656,6 +665,8 @@ export interface TideQueryInput {
   summaries?: TideSummaryRequest[]
   /** The reference edge a picker query serves; omit entirely when none. */
   lookup_source?: TideLookupSource
+  /** The view's chosen named filter; omit entirely when none. */
+  named_filter?: TideNamedFilterRef
 }
 
 export interface TideConnection {

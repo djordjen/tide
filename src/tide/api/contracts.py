@@ -160,6 +160,20 @@ class TideLookupSource(BaseModel):
     field: str = Field(min_length=1)
 
 
+class TideNamedFilterRef(BaseModel):
+    """A view's declared filter, named rather than spelled.
+
+    The same bargain as a lookup source: the caller says *which* declared
+    rule applies and the server reads the rule's expression from its own
+    model. An expression never arrives in a request.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    view: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+
+
 class TideQueryInput(BaseModel):
     """Structured query body; values are normalized against entity metadata."""
 
@@ -171,6 +185,7 @@ class TideQueryInput(BaseModel):
     cursor: str | None = Field(default=None, min_length=1)
     summaries: tuple[TideSummaryInput, ...] = ()
     lookup_source: TideLookupSource | None = None
+    named_filter: TideNamedFilterRef | None = None
 
 
 class TideDistinctInput(BaseModel):
@@ -180,6 +195,7 @@ class TideDistinctInput(BaseModel):
 
     field: str = Field(min_length=1)
     filters: tuple[TideFilterInput, ...] = ()
+    named_filter: TideNamedFilterRef | None = None
 
 
 class TideExportInput(BaseModel):
@@ -195,6 +211,8 @@ class TideExportInput(BaseModel):
     view: str = Field(min_length=1)
     filters: tuple[TideFilterInput, ...] = ()
     sort: tuple[TideSortInput, ...] = ()
+    # One of ``view``'s own declared filters, by name.
+    named_filter: str | None = Field(default=None, min_length=1)
 
 
 class TideDistinctValue(BaseModel):
@@ -806,13 +824,17 @@ class TideFormPresentation(BaseModel):
 
 
 class TidePresentationNamedFilter(BaseModel):
-    """One named browse filter translated to structured query conditions."""
+    """One named browse filter this principal may ask for.
+
+    A name and what to call it. What the filter *says* stays on the server:
+    a query names it beside its view and the declared expression is applied
+    where the rows are read.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     name: str = Field(min_length=1)
     label: str = Field(min_length=1)
-    conditions: tuple[TideFilterInput, ...] = Field(min_length=1)
 
 
 class TideBrowseMassUpdate(BaseModel):

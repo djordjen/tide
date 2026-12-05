@@ -59,6 +59,7 @@ describe("a date column's funnel", () => {
         column={column("invoice_date", "Invoice Date", "date")}
         active={null}
         otherConditions={[]}
+        namedFilter={null}
         onApply={onApply}
       />,
     )
@@ -87,6 +88,7 @@ describe("a date column's funnel", () => {
         column={column("invoice_date", "Invoice Date", "date")}
         active={{ kind: "range", from: "2026-07-04", to: null }}
         otherConditions={[]}
+        namedFilter={null}
         onApply={onApply}
       />,
     )
@@ -116,6 +118,7 @@ describe("a numeric column's funnel", () => {
         column={column("total", "Total", "decimal")}
         active={null}
         otherConditions={[]}
+        namedFilter={null}
         onApply={onApply}
       />,
     )
@@ -143,6 +146,7 @@ describe("a text column's funnel", () => {
         column={column("number", "Number", "string")}
         active={null}
         otherConditions={[]}
+        namedFilter={null}
         onApply={onApply}
       />,
     )
@@ -167,6 +171,7 @@ describe("a text column's funnel", () => {
         column={column("number", "Number", "string")}
         active={{ kind: "contains", text: "INV" }}
         otherConditions={[]}
+        namedFilter={null}
         onApply={vi.fn()}
       />,
     )

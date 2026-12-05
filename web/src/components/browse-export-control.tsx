@@ -39,11 +39,14 @@ export function BrowseExportControl({
   view,
   filters,
   sort,
+  namedFilter,
 }: {
   api: TideApi
   view: TideBrowsePresentation
   filters: TideFilterInput[]
   sort: TideSortInput[]
+  /** The grid's chosen named filter, by name; null when none. */
+  namedFilter: string | null
 }): ReactElement | null {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -59,7 +62,13 @@ export function BrowseExportControl({
     setNotice(null)
     setFailure(null)
     try {
-      const file = await api.exportBrowse(view, exportFormat, filters, sort)
+      const file = await api.exportBrowse(
+        view,
+        exportFormat,
+        filters,
+        sort,
+        namedFilter,
+      )
       save(file.blob, file.filename)
       if (file.rows < file.total) {
         // The cap stopped the walk. Saying so is the whole reason the server

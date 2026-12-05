@@ -2131,7 +2131,7 @@ def _validate_views(
                     ("fields", field_name, "create_view"),
                 )
         for filter_name, filter_ in view.filters.items():
-            _validate_expression_at(
+            checked = _validate_expression_at(
                 filter_.criteria,
                 entity,
                 entities,
@@ -2140,6 +2140,27 @@ def _validate_views(
                 diagnostics,
                 expected_type="boolean",
             )
+            # A filter runs where the rows are read, and a virtual computed
+            # field is worked out per record after they have been: there is
+            # nothing for the query to compare.
+            for dependency in checked.dependencies:
+                unstored = _unstored_step(entity, entities, dependency)
+                if unstored is None:
+                    continue
+                step, expression = unstored
+                hint = (
+                    f"; write {expression!r} instead"
+                    if _PLAIN_PATH.fullmatch(expression)
+                    else "; filter on what it is computed from"
+                )
+                _add(
+                    diagnostics,
+                    "TIDE296",
+                    f"filter {filter_name!r} reads {step!r}, a virtual computed "
+                    f"field no database stores{hint}",
+                    document,
+                    ("filters", filter_name, "criteria"),
+                )
         if _view_kind(view) == "lookup":
             for index, field_name in enumerate(view.search):
                 field = entity.fields.get(field_name)
@@ -3341,6 +3362,35 @@ def _validate_expression_at(
     for issue in result.issues:
         _add(diagnostics, issue.code, issue.message, document, path)
     return result
+
+
+_PLAIN_PATH = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
+
+
+def _unstored_step(
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    dependency: str,
+) -> tuple[str, str] | None:
+    """The first virtual computed field a dotted path reads, if any.
+
+    Returned as the path up to and including that field, beside the
+    expression it is computed from.
+    """
+
+    current = entity
+    parts = dependency.split(".")
+    for index, part in enumerate(parts):
+        field = current.fields.get(part)
+        if field is None:
+            return None
+        if field.computed is not None and field.computed.materialization == "virtual":
+            return ".".join(parts[: index + 1]), field.computed.expression
+        target = entities.get(field.target) if field.target else None
+        if target is None:
+            return None
+        current = target
+    return None
 
 
 def _require_field(

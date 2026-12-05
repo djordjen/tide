@@ -439,6 +439,29 @@ class SQLAlchemyRepository:
                 raise QueryTranslationError(
                     f"row policy {policy['id']!r} cannot run in SQL: {error}"
                 ) from error
+        # A view's named filter is the other declared expression that runs
+        # inside a query. Preflighting it here turns "the first person to
+        # pick it gets an error" into "the server says so before it starts".
+        for view in self.model.views.values():
+            if view.kind != "browse":
+                continue
+            entity = self.model.entity(str(view.entity))
+            table = self.table(entity.name)
+            for name, declared in view.data.get("filters", {}).items():
+                try:
+                    translate_expression(
+                        str(declared["criteria"]),
+                        model=self.model,
+                        entity=entity,
+                        columns=table.c,
+                        tables=self._tables,
+                        relationship_criteria=relationship_criteria,
+                    )
+                except QueryTranslationError as error:
+                    raise QueryTranslationError(
+                        f"filter {name!r} of view {view.name} cannot run in "
+                        f"SQL: {error}"
+                    ) from error
 
     @scoped(writes=True)
     def seed(
