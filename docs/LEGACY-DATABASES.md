@@ -475,6 +475,12 @@ any schema, as described above.
 
 Without `--preset`, nothing is ever left out because of what it is called.
 
+Columns that name a document kept elsewhere -- a generated file name, an
+extension, a size -- are proposed as the ordinary fields they are. Declaring
+the document itself is one more field, written by hand: a *remote* file
+field over those columns, described under "Files another store keeps" in
+[APPLICATION-MODEL.md](APPLICATION-MODEL.md#files-another-store-keeps).
+
 ## Field names an expression can spell
 
 A column named `From`, `Class` or `In` would become a field no expression can

@@ -80,6 +80,9 @@ The v0.1 compiler checks:
 - a row policy or a `lookup_filter` reads no virtual computed field at all:
   both are checked again on the stored row, where nothing is calculated
   (`TIDE297`);
+- a remote file field: `key` names stored text fields of the same entity,
+  `size` a stored whole number, `filename` a text field (`TIDE298`), and it
+  declares nothing an upload would read (`TIDE299`);
 - explicit inline-editor layouts: each row has at most two fields, every
   editable column appears exactly once, and computed, read-only, or hidden
   fields cannot be placed in the editor;
@@ -302,6 +305,8 @@ An action's `transition` block has its own codes, described under
 | `TIDE289` | a `file` field declaring something that decides about a value it does not hold |
 | `TIDE290` | a `file` field in a legacy database, which TIDE may not add a column to |
 | `TIDE291` | `max_size` or `accept` on a field that is not a `file` |
+| `TIDE298` | a remote file whose `key`, `size` or `filename` names a field that cannot hold it |
+| `TIDE299` | `remote` on a field that is not a `file`, or a remote file declaring an upload bound, `required`, `column` or `immutable_when` |
 
 `TIDE276` is separate and applies to any action: an entity may not name one
 `cancel` or `save`. A view's `actions:` list mixes domain actions with the form

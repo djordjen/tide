@@ -592,9 +592,59 @@ decides about a *value* is refused, because the field does not hold one —
 filtering and summarizing all ask about the stored key rather than the
 document, so none of them offer it.
 
-Documents are a managed-database feature. A legacy schema is not TIDE's to
-add a column or a table to, so a file field there is refused at compile time
-(`TIDE290`) rather than at the first upload.
+Documents TIDE keeps are a managed-database feature. A legacy schema is not
+TIDE's to add a column or a table to, so such a file field there is refused
+at compile time (`TIDE290`) rather than at the first upload. A legacy
+application's documents are declared the other way, below.
+
+### Files another store keeps
+
+An application that already has documents usually arrives with them: the row
+says which object it is in columns of its own, and the bytes are in a store
+reached over HTTP. That is a **remote** file field:
+
+```yaml
+  file_name: {type: string, length: 100, column: FileName}
+  file_type: {type: string, length: 30, column: FileType}
+  file_size: {type: integer, column: FileSize}
+  download_name:
+    type: string
+    computed:
+      expression: "concat(participant.full_name, ' - ', type.name, file_type)"
+
+  scan:
+    type: file
+    label: Scanned document
+    remote:
+      key: [file_name, file_type]
+      size: file_size
+      filename: download_name
+```
+
+`key` names the fields that hold the object's key, joined in the order
+written; they are ordinary stored text fields of the same entity. The file
+field itself has **no column**: its value is that key, and a row where any
+part of it is empty has no file -- which is how such an application says a
+document was removed. `size` and `filename` are optional and say where the
+row keeps what a person is shown. Without `size` the size is unknown; without
+`filename` the file is called by its key. `filename` may be a calculated
+field, so the name a download carries is composed in one place, in the model.
+
+To every surface it is the same thing a kept document is: the record
+describes it as a name, a size and a kind, the name is the door, and the
+download is the record's own `…/{id}/_files/{field}` address -- so reading
+the file is reading the record, under the record's permissions and row
+policies and the field's own. Reading it is also reading its key: a
+principal who may not read a `key` field may not read the file. A name or a
+size they may not read is simply left out.
+
+**Nothing is uploaded through a remote file field yet.** It is read-only, so
+`max_size`, `accept`, `required`, `column` and `immutable_when` are refused
+on one (`TIDE299`) rather than left looking like working limits; `TIDE298`
+refuses a `key`, `size` or `filename` that names a field which cannot hold
+it. A remote file field is allowed in a legacy database, and in a managed
+one beside kept documents. Where the store is, is deployment configuration:
+see [OPERATIONS.md](OPERATIONS.md#files-another-store-keeps).
 
 **A workflow lock freezes a file field only once it holds a file.** The
 countersigned copy of a document arrives *after* the record it belongs to is

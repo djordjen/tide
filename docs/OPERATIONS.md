@@ -471,6 +471,39 @@ form's upload from disappearing while somebody is still filling it in. A
 digest that no longer matches its row says something happened outside TIDE,
 and is never swept: those bytes are the only copy of whatever they now are.
 
+## Files another store keeps
+
+An application that declares a *remote* file field fetches those files from
+a store it reaches over HTTP. The server is told where in its environment,
+and nowhere else -- the address may carry a webhook's secret path and the
+header is a credential, and neither belongs in a process list:
+
+```text
+TIDE_REMOTE_FILES_URL      https://files.example/webhook/download?id={key}&file_name={filename}
+TIDE_REMOTE_FILES_HEADER   X-Api-Key: …        (optional, one header)
+```
+
+`{key}` is where the object's key goes; `{filename}` is optional and carries
+the name the record gives the file, for a store that wants it. Both are
+percent-encoded whole, so whatever a row holds is one value in one place: it
+cannot add a parameter, climb a path or name another host. The address is
+checked at startup -- http or https, `{key}` present and never in the host,
+no other placeholder -- and a server given one it cannot trust does not
+start. The store answers `GET` with `200` and the bytes; anything else is
+its failure.
+
+A server whose application declares remote files and was **not** told where
+they are still starts, says so on stderr, and answers `503
+remote_files_not_configured` to a download: nothing is lost by reading
+records. A store that refuses or cannot be reached is `502
+remote_file_unavailable` -- never a 404, because the record says there is a
+file. Neither answer repeats the address or the header.
+
+TIDE relays the bytes and nothing else: it keeps no copy, records no digest
+and cannot list the store, so `tide attachments check` has nothing to say
+about remote files. A download is labelled by the ending of its name and
+always sent as an attachment.
+
 ## Minimum production checks
 
 - application and schema versions are visible without exposing secrets;
