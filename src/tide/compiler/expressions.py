@@ -231,10 +231,13 @@ class _ExpressionValidator(ast.NodeVisitor):
         return self.visit(node.body)
 
     def visit_Constant(self, node: ast.Constant) -> str:
-        if node.value is None:
-            return "null"
-        if isinstance(node.value, bool):
-            return "boolean"
+        if node.value is None or isinstance(node.value, bool):
+            # Python's spelling; the language has one of its own.
+            spelling = "null" if node.value is None else str(node.value).lower()
+            self.issues.append(
+                ExpressionIssue("TIDE301", f"write {spelling}, not {node.value!r}")
+            )
+            return "null" if node.value is None else "boolean"
         if isinstance(node.value, int):
             return "integer"
         if isinstance(node.value, float):
@@ -741,14 +744,13 @@ def _scalar_value(name: str, arguments: list[Any]) -> Any:
 def _written_before_the_row(node: ast.expr) -> bool:
     """Whether SQL is handed this operand's value rather than a column.
 
-    A literal and a ``$`` parameter are bound before any row is read; the
-    translator turns ``== null`` against one into IS NULL. Anything that
+    ``null`` and a ``$`` parameter are bound before any row is read; the
+    translator turns ``== null`` against either into IS NULL. Anything that
     reads the row is a column, and meets a null there as unknown.
     """
 
-    return isinstance(node, ast.Constant) or (
-        isinstance(node, ast.Name)
-        and (node.id == "null" or node.id.startswith("__tide_parameter_"))
+    return isinstance(node, ast.Name) and (
+        node.id == "null" or node.id.startswith("__tide_parameter_")
     )
 
 

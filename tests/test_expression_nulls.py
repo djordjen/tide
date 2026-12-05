@@ -161,9 +161,6 @@ CASES: tuple[tuple[str, list[int]], ...] = (
     ("not (code >= 100)", [1]),
     ("code == null", [3, 4]),
     ("code != null", [1, 2]),
-    # Not the documented spelling, but the compiler accepts it, and a literal
-    # is handed to SQL as a value: the two must still agree.
-    ("code == None", [3, 4]),
     ("code == null or code < 100", [1, 3, 4]),
     ("code > 5 or name == 'Cy'", [1, 2, 3]),
     ("not active", [2]),

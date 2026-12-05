@@ -113,6 +113,23 @@ def test_membership_and_identity_comparisons_are_rejected(expression: str) -> No
     assert "TIDE308" in {issue.code for issue in result.issues}
 
 
+@pytest.mark.parametrize(
+    ("expression", "spelling"),
+    [("name == None", "null"), ("True", "true"), ("name != null and False", "false")],
+)
+def test_pythons_spellings_of_null_true_and_false_are_refused(
+    expression: str, spelling: str
+) -> None:
+    """The language spells them `null`, `true` and `false`. Python's
+    `None`, `True` and `False` used to be accepted as a second spelling of
+    each, which nothing documented."""
+
+    (issue,) = validate(expression).issues
+
+    assert issue.code == "TIDE301"
+    assert f"write {spelling}" in issue.message
+
+
 def test_evaluator_rejects_unsupported_comparison_operators() -> None:
     with pytest.raises(ValueError):
         evaluate_expression("'x' in name", {"name": "example"})

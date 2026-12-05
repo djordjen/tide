@@ -54,7 +54,9 @@ Function calls are allow-listed; the second and third rows are described under
 [Scalar functions](#scalar-functions). Attribute paths may traverse declared model
 relationships but cannot call arbitrary Python methods. Comparison operators
 outside the vocabulary, such as membership `in` and identity `is`, are
-rejected at compile time with `TIDE308`.
+rejected at compile time with `TIDE308`. The values are spelled `null`,
+`true` and `false`; Python's `None`, `True` and `False` are refused with
+`TIDE301`, which says what to write.
 
 Some contexts also supply values the record does not contain, written `$name`.
 Row policies receive `$principal`, the authenticated principal's identifier,

@@ -314,8 +314,8 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
         return self.visit(node.body)
 
     def visit_Constant(self, node: ast.Constant) -> Any:
-        if isinstance(node.value, bool):
-            return true() if node.value else false()
+        # `true`, `false` and `null` are names (`visit_Name`); the compiler
+        # refuses Python's `True`, `False` and `None`.
         if isinstance(node.value, float):
             literal = ast.get_source_segment(self.source, node)
             if literal is None:
