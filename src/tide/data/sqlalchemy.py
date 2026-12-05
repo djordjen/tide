@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -515,14 +516,19 @@ class SQLAlchemyRepository:
     @scoped(writes=False)
     def all(self, entity: str) -> list[dict[str, Any]]:
         table = self.table(entity)
-        primary_key = _primary_key(self.model.entity(entity))
+        normalized = self.model.entity(entity)
+        primary_key = _primary_key(normalized)
         with self._reading() as connection:
             rows = (
                 connection.execute(select(table).order_by(table.c[primary_key]))
                 .mappings()
                 .all()
             )
-            return [self._hydrate(connection, entity, row) for row in rows]
+            return self._hydrate_many(
+                connection,
+                entity,
+                [_stored_values(normalized, table.c, row) for row in rows],
+            )
 
     @scoped(writes=False)
     def query(
@@ -547,18 +553,15 @@ class SQLAlchemyRepository:
             for index, sort in enumerate(query.sort)
             if sort.field not in table.c
         ]
+        normalized = self.model.entity(entity)
         with self._reading() as connection:
             rows = connection.execute(statement).mappings().all()
-            records = [
-                self._hydrate(
-                    connection,
-                    entity,
-                    row,
-                    relationships=relationships,
-                    depth=0,
-                )
-                for row in rows
-            ]
+            records = self._hydrate_many(
+                connection,
+                entity,
+                [_stored_values(normalized, table.c, row) for row in rows],
+                relationships=relationships,
+            )
         for record, row in zip(records, rows):
             for name, label in calculated:
                 record[name] = row[label]
@@ -1483,30 +1486,35 @@ class SQLAlchemyRepository:
             ).first() is not None:
                 raise RowPolicyMismatch
             raise NotFoundError(f"{entity_name} {identity!r} was not found")
-        return self._hydrate(
+        return self._hydrate_many(
             connection,
             entity_name,
-            row,
+            [_stored_values(entity, table.c, row)],
             relationships=relationships,
-            depth=0,
-        )
+        )[0]
 
-    def _hydrate(
+    def _hydrate_many(
         self,
         connection: Connection,
         entity_name: str,
-        row: Mapping[str, Any],
+        records: list[dict[str, Any]],
         *,
         relationships: RelationshipLoadPlan | None = None,
         depth: int = 0,
-    ) -> dict[str, Any]:
+    ) -> list[dict[str, Any]]:
+        """Fill the collections of ``records``, a level at a time.
+
+        One statement per collection per ``BATCH_IDENTITY_LIMIT`` parents --
+        never one per row -- and then one descent over every child of that
+        level, so nested collections batch the same way. ``records`` are
+        stored values keyed by field name; they are filled in place and
+        returned.
+        """
+
+        if not records:
+            return records
         entity = self.model.entity(entity_name)
-        table = self.table(entity_name)
-        values = {
-            field_name: row[table.c[field_name]]
-            for field_name, field in entity.fields.items()
-            if _is_persisted(field)
-        }
+        primary_key = _primary_key(entity)
         for field_name, field in entity.fields.items():
             if field.metadata["type"] != "collection" or field.target_entity is None:
                 continue
@@ -1515,69 +1523,147 @@ class SQLAlchemyRepository:
                 if relationships is not None
                 else None
             )
-            if relationships is not None and load is None:
-                values[field_name] = []
+            if (relationships is not None and load is None) or not field.metadata.get(
+                "inverse"
+            ):
+                for record in records:
+                    record[field_name] = []
                 continue
-            relationship = f"{entity_name}.{field_name}"
-            inverse_name = field.metadata.get("inverse")
-            if not inverse_name:
-                values[field_name] = []
-                continue
-            target = self.model.entity(field.target_entity)
-            target_table = self.table(target.name)
-            statement = select(target_table).where(
-                target_table.c[inverse_name] == values[_primary_key(entity)]
-            )
-            if load is not None:
-                if load.target_entity != target.name:
-                    raise ValueError(
-                        f"relationship load target for {relationship!r} does not match the model"
-                    )
-                relationship_predicates = [
-                    translate_expression(
-                        criteria,
-                        model=self.model,
-                        entity=target,
-                        columns=target_table.c,
-                        tables=self._tables,
-                        relationship_criteria=_plan_relationship_criteria(
-                            relationships
-                        ),
-                        parameters=relationships.criteria_parameters,
-                    )
-                    for criteria in relationships.criteria_for_entity(
-                        load.target_entity
-                    )
-                ]
-                if relationship_predicates:
-                    statement = statement.where(and_(*relationship_predicates))
-            order_by = field.metadata.get("order_by")
-            if order_by:
-                statement = statement.order_by(target_table.c[order_by])
-            if relationships is not None and depth >= relationships.max_depth:
-                if connection.execute(statement.limit(1)).first() is not None:
-                    raise RelationshipExpansionLimit(relationship, "depth")
-                values[field_name] = []
-                continue
-            if relationships is not None:
-                statement = statement.limit(relationships.max_items + 1)
-            children = []
-            child_rows = connection.execute(statement).mappings().all()
-            if relationships is not None and len(child_rows) > relationships.max_items:
-                raise RelationshipExpansionLimit(relationship, "item")
-            for child_row in child_rows:
-                child = self._hydrate(
-                    connection,
-                    target.name,
-                    child_row,
-                    relationships=relationships,
-                    depth=depth + 1,
+            if load is not None and load.target_entity != field.target_entity:
+                raise ValueError(
+                    f"relationship load target for {entity_name}.{field_name!r} "
+                    "does not match the model"
                 )
-                child.pop(inverse_name, None)
-                children.append(child)
-            values[field_name] = children
-        return values
+            children = self._load_children(
+                connection,
+                entity_name,
+                field_name,
+                [record[primary_key] for record in records],
+                relationships=relationships,
+                depth=depth,
+            )
+            for record in records:
+                record[field_name] = children.get(record[primary_key], [])
+        return records
 
+    def _load_children(
+        self,
+        connection: Connection,
+        entity_name: str,
+        field_name: str,
+        parents: list[Any],
+        *,
+        relationships: RelationshipLoadPlan | None,
+        depth: int,
+    ) -> dict[Any, list[dict[str, Any]]]:
+        """Read one collection for many parents, grouped by parent.
+
+        Each parent's rows keep the declared ``order_by`` and then the
+        primary key, and lose their reference back to the parent, as a
+        record's collection always has.
+        """
+
+        field = self.model.entity(entity_name).field(field_name)
+        relationship = f"{entity_name}.{field_name}"
+        inverse_name = str(field.metadata["inverse"])
+        target = self.model.entity(str(field.target_entity))
+        target_table = self.table(target.name)
+        inverse = target_table.c[inverse_name]
+        predicates = (
+            []
+            if relationships is None
+            else [
+                translate_expression(
+                    criteria,
+                    model=self.model,
+                    entity=target,
+                    columns=target_table.c,
+                    tables=self._tables,
+                    relationship_criteria=_plan_relationship_criteria(relationships),
+                    parameters=relationships.criteria_parameters,
+                )
+                for criteria in relationships.criteria_for_entity(target.name)
+            ]
+        )
+        order_by = field.metadata.get("order_by")
+        ordering = [target_table.c[order_by]] if order_by else []
+        ordering.append(target_table.c[_primary_key(target)])
+        children: list[dict[str, Any]] = []
+        for start in range(0, len(parents), BATCH_IDENTITY_LIMIT):
+            selected = and_(
+                inverse.in_(parents[start : start + BATCH_IDENTITY_LIMIT]),
+                *predicates,
+            )
+            if relationships is not None and depth >= relationships.max_depth:
+                if (
+                    connection.execute(select(inverse).where(selected).limit(1)).first()
+                    is not None
+                ):
+                    raise RelationshipExpansionLimit(relationship, "depth")
+                continue
+            columns: Mapping[str, Any]
+            if relationships is None:
+                statement = select(target_table).where(selected).order_by(*ordering)
+                columns = target_table.c
+            else:
+                # The cap stays per parent and inside the statement: a parent
+                # past it costs max_items + 1 rows before it is refused,
+                # never every row it has.
+                ranked = (
+                    select(
+                        target_table,
+                        func.row_number()
+                        .over(partition_by=inverse, order_by=ordering)
+                        .label(_RANK),
+                    )
+                    .where(selected)
+                    .subquery()
+                )
+                statement = (
+                    select(ranked)
+                    .where(ranked.c[_RANK] <= relationships.max_items + 1)
+                    .order_by(ranked.c[_RANK])
+                )
+                columns = {
+                    name: ranked.corresponding_column(column)
+                    for name, column in target_table.c.items()
+                }
+            batch = [
+                _stored_values(target, columns, row)
+                for row in connection.execute(statement).mappings()
+            ]
+            if relationships is not None and any(
+                count > relationships.max_items
+                for count in Counter(child[inverse_name] for child in batch).values()
+            ):
+                raise RelationshipExpansionLimit(relationship, "item")
+            children.extend(batch)
+        self._hydrate_many(
+            connection,
+            target.name,
+            children,
+            relationships=relationships,
+            depth=depth + 1,
+        )
+        grouped: dict[Any, list[dict[str, Any]]] = {}
+        for child in children:
+            grouped.setdefault(child.pop(inverse_name), []).append(child)
+        return grouped
+
+_RANK = "__tide_rank"
+"""The label a batched collection read ranks each parent's rows under."""
+
+
+def _stored_values(
+    entity: NormalizedEntity, columns: Mapping[str, Any], row: Mapping[Any, Any]
+) -> dict[str, Any]:
+    """Return a row's stored fields keyed by field name."""
+
+    return {
+        name: row[columns[name]]
+        for name, field in entity.fields.items()
+        if _is_persisted(field)
+    }
 
 def _create_engine(url: str | URL) -> Engine:
     parsed = make_url(url)
