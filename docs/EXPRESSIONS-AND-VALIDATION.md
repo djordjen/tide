@@ -65,6 +65,52 @@ spliced into the expression text: the Python evaluator receives it as a value
 and the SQLAlchemy translator emits a bound parameter, so no caller-derived
 string ever reaches a parsed expression or generated SQL.
 
+## Missing values
+
+A value that is not there is **unknown** to a comparison, the way SQL reads
+it. A query and a record in hand give the same answer -- the SQL a list is
+read with, and the Python that checks a row again before a write, validates
+a commit or works out a calculated value:
+
+- **A comparison with a missing value is unknown**, not false: `amount >=
+  1000`, `amount == 5` and `status != 'void'` say nothing about a row with
+  no amount or no status. Arithmetic with one is missing too: `amount * 2`.
+- **`== null` and `!= null` ask whether it is missing**, and answer yes or
+  no. So does a `$` parameter bound to nothing: it is a null written out.
+- **`not` keeps it unknown**: `not (amount >= 1000)` is unknown as well.
+- **`and` and `or` are decided by a part that decides them**: one false part
+  makes an `and` false, one true part makes an `or` true, whatever else is
+  unknown. Otherwise an unknown part leaves the whole unknown. The deciding
+  part ends the evaluation, so a guard written first still guards:
+  `count != 0 and total / count > 1`.
+- **`iif` takes its `otherwise`** when its condition is unknown.
+
+Wherever a condition decides something, unknown is **not true**:
+
+| Condition | Unknown means |
+| --- | --- |
+| row policy, lookup filter, named filter | the row is left out -- of the list, and by the check before a write |
+| validation `assert` | the rule is not met, and the commit is refused with its message |
+| validation `when` | the rule does not apply |
+| `immutable_when`, appearance `when` | nothing is locked or emphasised |
+| `visible_when`, `enabled_when` | the action is hidden, or shown disabled |
+
+A yes/no calculated field holds an unknown as empty.
+
+So `status != 'void'` leaves out a row with no status. Where a missing value
+should count, say so:
+
+```yaml
+criteria: "status == null or status != 'void'"
+assert: "discount == null or discount <= 50"  # when given, at most 50
+```
+
+XPO criteria answered by a database read the same way, so a rule ported
+from XAF already guards where it had to. A value that cannot be worked out
+at all -- a zero divisor, or a field the reader is not allowed to see -- is
+a different case: a calculated value reads empty, an action is hidden and
+a field locks.
+
 ## Scalar functions
 
 A calculated name, a period column, a "last seven days" filter: these need a
@@ -279,13 +325,13 @@ stored row, where nothing is calculated, so the compiler refuses either
 reading a calculated field (`TIDE297`) and says which expression to write in
 its place.
 
-**A missing value.** `iif(amount >= 1000, ...)` over a row with no amount is
-empty on the record and takes the `else` branch in a database, because a
-comparison with nothing is an error to one and merely not true to the other.
-Say what a missing value means -- `iif(amount != null and amount >= 1000, ...)`
--- and both give the same answer. On a SQL database the readiness check
-translates every calculated field, so one SQL cannot carry stops the server
-starting rather than failing the first person who sorts by it.
+**A missing value** answers as it does [everywhere](#missing-values):
+`iif(amount >= 1000, 'large', 'small')` over a row with no amount is
+`small` on the record, in a sort and in a filter alike.
+
+On a SQL database the readiness check translates every calculated field, so
+one SQL cannot carry stops the server starting rather than failing the first
+person who sorts by it.
 
 ## Named filters
 
@@ -476,10 +522,15 @@ validations:
     run: [before_commit]
 
   - id: unusually_large_discount
+    when: "discount != null"
     assert: "discount <= 30"
     severity: warning
     message: The discount exceeds 30 percent.
 ```
+
+An assertion about a value that is [missing](#missing-values) is not met:
+`quantity > 0` refuses a line with no quantity. The `when` above is what
+lets an invoice without a discount through.
 
 Errors prevent commit. A warning prevents commit **until it is
 acknowledged**: the refusal lists the warning issues with their rule ids,
