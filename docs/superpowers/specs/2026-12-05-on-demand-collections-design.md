@@ -1,7 +1,7 @@
 # On-demand collections: a record holds what it owns, and points at the rest
 
-Status: **design for review** -- nothing here is built. Items marked
-**D1-D5** are decisions for Djordje; everything else is my proposal.
+Status: **approved 2026-12-05** -- Djordje took the recommendation on each
+of **D1-D5** below. Built in the three phases under "Order of the build".
 
 ## The gap
 
