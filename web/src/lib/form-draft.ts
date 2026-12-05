@@ -1,3 +1,10 @@
+import {
+  displayDuration,
+  displayTime,
+  durationSeconds,
+  isDurationText,
+  isTimeText,
+} from "@/lib/temporal"
 import type { TideValidationIssue } from "@/lib/api"
 import type {
   TideFormPresentation,
@@ -19,10 +26,12 @@ export const EDITABLE_SCALAR_TYPES = new Set([
   "date",
   "datetime",
   "decimal",
+  "duration",
   "file",
   "integer",
   "reference",
   "string",
+  "time",
   "uuid",
 ])
 
@@ -143,6 +152,15 @@ export function validateFormDraft(
       !/^\d{4}-\d{2}-\d{2}$/.test(String(raw))
     ) {
       errors[field.name] = `${field.label} must be a date.`
+      continue
+    }
+    if (field.field_type === "time" && !isTimeText(String(raw))) {
+      errors[field.name] = `${field.label} must be a time, such as 09:30.`
+      continue
+    }
+    if (field.field_type === "duration" && !isDurationText(String(raw))) {
+      errors[field.name] =
+        `${field.label} must be hours and minutes, such as 1:30.`
     }
   }
   return errors
@@ -413,6 +431,14 @@ function draftValue(
   ) {
     return value.slice(0, 10)
   }
+  // The clock forms a person reads and types; the server accepts both
+  // back, so the draft never has to hold ISO.
+  if (field.field_type === "time") {
+    return displayTime(value)
+  }
+  if (field.field_type === "duration") {
+    return displayDuration(value)
+  }
   return String(value)
 }
 
@@ -460,6 +486,15 @@ function comparableValue(
   }
   if (field.field_type === "file") {
     return attachmentIdentity(value) ?? ""
+  }
+  // `09:30` typed and `09:30:00` stored are one value, as are `1:30` and
+  // `PT1H30M`: compared as written, an untouched field would read as
+  // changed and ride every save.
+  if (field.field_type === "time") {
+    return displayTime(value)
+  }
+  if (field.field_type === "duration") {
+    return String(durationSeconds(value) ?? value)
   }
   return String(value)
 }

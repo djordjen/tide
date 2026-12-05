@@ -1,3 +1,4 @@
+import { displayDuration, displayTime } from "@/lib/temporal"
 import type {
   TidePresentationColumn,
   TidePresentationReference,
@@ -80,6 +81,12 @@ export function formatCellValue(
           ? DEFAULT_DATE_PATTERN
           : DEFAULT_DATETIME_PATTERN),
     )
+  }
+  if (column.field_type === "time") {
+    return displayTime(value)
+  }
+  if (column.field_type === "duration") {
+    return displayDuration(value)
   }
   if (
     column.field_type === "decimal" ||

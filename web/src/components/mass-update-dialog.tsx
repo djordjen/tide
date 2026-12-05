@@ -38,8 +38,10 @@ const MASS_ASSIGNABLE_TYPES = new Set([
   "date",
   "datetime",
   "decimal",
+  "duration",
   "integer",
   "string",
+  "time",
   "uuid",
 ])
 

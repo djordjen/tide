@@ -1216,6 +1216,9 @@ function inputType(field: TidePresentationFormField): string {
   if (field.field_type === "datetime") {
     return "datetime-local"
   }
+  if (field.field_type === "time") {
+    return "time"
+  }
   return "text"
 }
 

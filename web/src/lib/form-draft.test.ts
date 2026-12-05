@@ -460,3 +460,72 @@ const lineCollection: TidePresentationFormCollection = {
   writable: true,
   tab: null,
 }
+
+describe("time and duration fields", () => {
+  const periodForm = {
+    view: "demo.Period.edit",
+    entity: "demo.Period",
+    label: "Period",
+    display_template: null,
+    fields: {
+      starts: field({ name: "starts", label: "Starts", field_type: "time" }),
+      remind_in: field({
+        name: "remind_in",
+        label: "Remind In",
+        field_type: "duration",
+      }),
+    },
+    sections: [],
+  } as unknown as TideFormPresentation
+  const writable = new Set(["starts", "remind_in"])
+  const stored = { starts: "09:00:00", remind_in: "PT1H30M" }
+
+  it("keeps a form holding them editable", () => {
+    expect(isEditableForm(periodForm)).toBe(true)
+  })
+
+  it("drafts the clock forms a person reads and types", () => {
+    expect(formDraft(periodForm, stored)).toEqual({
+      starts: "09:00",
+      remind_in: "1:30",
+    })
+  })
+
+  it("sends nothing for a field nobody touched", () => {
+    // `09:00` typed and `09:00:00` stored are one value, as are `1:30`
+    // and `PT1H30M`: compared as written they would ride every save.
+    const draft = formDraft(periodForm, stored)
+    expect(
+      changedMutationPayload(periodForm, draft, writable, stored),
+    ).toEqual({})
+
+    expect(
+      changedMutationPayload(
+        periodForm,
+        { ...draft, remind_in: "0:45" },
+        writable,
+        stored,
+      ),
+    ).toEqual({ remind_in: "0:45" })
+  })
+
+  it("names the field when the text is not a time or a duration", () => {
+    expect(
+      validateFormDraft(
+        periodForm,
+        { starts: "noon", remind_in: "a while" },
+        writable,
+      ),
+    ).toEqual({
+      starts: "Starts must be a time, such as 09:30.",
+      remind_in: "Remind In must be hours and minutes, such as 1:30.",
+    })
+    expect(
+      validateFormDraft(
+        periodForm,
+        { starts: "13:30", remind_in: "2:00" },
+        writable,
+      ),
+    ).toEqual({})
+  })
+})

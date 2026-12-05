@@ -110,7 +110,9 @@ export function GridCellEditor({
           ? "date"
           : column.field_type === "datetime"
             ? "datetime-local"
-            : "text"
+            : column.field_type === "time"
+              ? "time"
+              : "text"
       }
       inputMode={numeric ? "decimal" : undefined}
       maxLength={field?.max_length ?? undefined}
