@@ -31,7 +31,6 @@ from tide.data.repository import (
     DeleteReference,
     FilterCondition as FilterCondition,
     QuerySpec,
-    ReferencePath,
     RelationshipLoad,
     RelationshipLoadPlan,
     Repository,
@@ -42,6 +41,7 @@ from tide.data.repository import (
     soft_delete_marker,
     SortField,
 )
+from tide.calculated import CalculatedField, calculate, calculated_fields
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
 from tide.display import display_fields, record_display
 from tide.labels import declared_values
@@ -204,6 +204,7 @@ class RecordsService:
         )
         self.relationship_max_depth = relationship_max_depth
         self.relationship_max_items = relationship_max_items
+        self._calculated_cache: dict[str, tuple[CalculatedField, ...]] = {}
         self.audit_store = audit_store or InMemoryActionExecutionStore()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._event_id_factory = event_id_factory or (lambda: str(uuid4()))
@@ -714,9 +715,10 @@ class RecordsService:
                     break
                 if not self.security.can_read_field(current.name, part, context):
                     return False
-                declared_path = field.metadata.get("reference_path")
-                if declared_path is not None and not self.reference_path_readable(
-                    current.name, declared_path, context
+                if field.metadata.get(
+                    "queryable"
+                ) is not None and not self.calculated_field_readable(
+                    current.name, part, context
                 ):
                     return False
                 if field.target_entity is None:
@@ -960,9 +962,9 @@ class RecordsService:
                 raise ValueError(
                     f"unknown summary function {request.function!r}"
                 )
-            if entity.fields[request.field].metadata.get("reference_path"):
-                # A path field filters and sorts; an aggregate over another
-                # row's value is a different query nobody has asked for yet.
+            if entity.fields[request.field].metadata.get("queryable") is not None:
+                # A calculated field filters and sorts; an aggregate over
+                # one is a different query nobody has asked for yet.
                 raise ValueError(
                     f"field {request.field!r} is not stored and cannot be "
                     "summarized"
@@ -1051,22 +1053,21 @@ class RecordsService:
 
         has_more = len(authorized) > query.limit
         page_records = authorized[: query.limit]
-        # One batched walk per path for the whole page: the values a person
-        # reads, and the ones a boundary must carry for a path sort.
-        path_values = self._reference_path_values(entity, page_records, context)
+        # One batched walk for the whole page: the calculated values a
+        # person reads.
+        path_values = self._calculated_values(entity, page_records, context)
         next_cursor = None
         if has_more and page_records:
-            last, last_paths = page_records[-1], path_values[-1]
+            # The boundary is what the repository ordered by -- for a
+            # calculated sort, the value it worked out and sent back on the
+            # row -- never the copy calculated above for display. Two
+            # calculations that differ in the last digit would skip rows.
+            last = page_records[-1]
             next_cursor = self.cursor_store.issue(
                 CursorState(
                     version=CURSOR_VERSION,
                     shape=shape,
-                    values=tuple(
-                        last_paths[sort.field]
-                        if sort.field in last_paths
-                        else last.get(sort.field)
-                        for sort in effective_sort
-                    ),
+                    values=tuple(last.get(sort.field) for sort in effective_sort),
                 )
             )
         projected = tuple(
@@ -1103,13 +1104,12 @@ class RecordsService:
             )
         field = entity.fields[field_name]
         computed = field.metadata.get("computed")
-        path = field.metadata.get("reference_path")
-        if path is not None:
-            # A value another row stores, reached through references: it
-            # translates exactly, so it may be asked about -- by a principal
-            # who may read every row and field the path passes through.
-            # Filtering on a value is reading it.
-            if not self.reference_path_readable(entity_name, path, context):
+        if field.metadata.get("queryable") is not None:
+            # One value worked out from one row: a database computes it, so
+            # it may be asked about -- by a principal who may read every
+            # row and field it reaches through a reference. Filtering on a
+            # value is reading it.
+            if not self.calculated_field_readable(entity_name, field_name, context):
                 raise AuthorizationError(
                     f"field {field_name!r} cannot be used to filter, sort "
                     "or summarize"
@@ -2242,90 +2242,122 @@ class RecordsService:
         if issues:
             raise ValidationFailed(issues)
 
-    def reference_path_readable(
+    def calculated_field_readable(
         self,
         entity_name: str,
-        path: Mapping[str, Any],
+        field_name: str,
         context: RequestContext,
     ) -> bool:
-        """Whether this principal may read everything a path passes through."""
+        """Whether this principal may read every entity a calculated
+        field walks into.
 
-        current = entity_name
-        for hop, target in path["hops"]:
-            if not self.security.can_read_field(current, str(hop), context):
-                return False
-            if not self.security.can_access_entity(
+        The security engine already answers for *fields*: a computed field
+        is readable only if everything it is made of is, however far the
+        expression walks. What it does not look at is the entity -- a
+        principal with no read permission on customers at all holds no
+        field policy against a customer's name. This is that half, and a
+        caller asks both.
+        """
+
+        shape = self.model.entity(entity_name).fields[field_name].metadata.get(
+            "queryable"
+        )
+        if shape is None:
+            return True
+        return all(
+            self.security.can_access_entity(
                 self.model.entity(str(target)), "read", context
-            ):
-                return False
-            current = str(target)
-        return self.security.can_read_field(current, str(path["field"]), context)
+            )
+            for hops, _terminal in shape["reads"]
+            for _hop, target in hops
+        )
 
-    def _reference_path_values(
+    def _calculated_fields(self, entity: NormalizedEntity) -> tuple[CalculatedField, ...]:
+        cached = self._calculated_cache.get(entity.name)
+        if cached is None:
+            cached = calculated_fields(entity, self.model.entities)
+            self._calculated_cache[entity.name] = cached
+        return cached
+
+    def _calculated_values(
         self,
         entity: NormalizedEntity,
         records: Sequence[Mapping[str, Any]],
         context: RequestContext,
     ) -> list[dict[str, Any]]:
-        """Resolve every path field for ``records``, one load per hop.
+        """Work out every queryable calculated field for ``records``.
 
-        The same authority a direct read would have: a path the principal
-        may not read end to end projects as protected, and a row the
-        target's read criteria refuse -- a policy, or a deleted marker --
-        is as absent as one that was never there, which is exactly what the
-        SQL adapter's subquery answers when the field is filtered or sorted.
+        The references the fields walk are loaded once for the whole batch
+        and laid onto a copy of each row; the fields are then worked out on
+        that copy. The same authority a direct read would have: a field the
+        principal may not read end to end projects as protected, and a row
+        the target's read criteria refuse -- a policy, or a deleted marker
+        -- is as absent as one that was never there, which is exactly what
+        the SQL adapter's subquery answers when the field is filtered or
+        sorted.
         """
 
+        fields = self._calculated_fields(entity)
         resolved: list[dict[str, Any]] = [{} for _ in records]
+        if not fields:
+            return resolved
+        readable = []
+        for field in fields:
+            if self.calculated_field_readable(entity.name, field.name, context):
+                readable.append(field)
+                continue
+            for values in resolved:
+                values[field.name] = PROTECTED
+        subjects: list[dict[str, Any]] = [dict(record) for record in records]
+        # Every prefix of every walk, shortest first, so a row is on the
+        # copy before anything is walked from it -- and is put there once
+        # however many fields pass through it.
+        edges = sorted(
+            {walk[: depth + 1] for field in readable for walk in field.walks for depth in range(len(walk))},
+            key=len,
+        )
         parameters = self.security.policy_parameters(context)
         loaded: dict[tuple[str, Any], Mapping[str, Any] | None] = {}
-        for field in entity.fields.values():
-            path = field.metadata.get("reference_path")
-            if path is None:
-                continue
-            if not self.reference_path_readable(entity.name, path, context):
-                for values in resolved:
-                    values[field.name] = PROTECTED
-                continue
-            current: list[Mapping[str, Any] | None] = list(records)
-            for hop, target in path["hops"]:
-                target_name = str(target)
-                wanted = {
-                    row.get(str(hop))
-                    for row in current
-                    if row is not None and row.get(str(hop)) is not None
+        for edge in edges:
+            *before, (hop, target) = edge
+            holders: list[dict[str, Any]] = []
+            for subject in subjects:
+                node: Any = subject
+                for name, _target in before:
+                    node = node.get(name) if isinstance(node, dict) else None
+                if (
+                    isinstance(node, dict)
+                    and node.get(hop) is not None
+                    and not isinstance(node[hop], dict)
+                ):
+                    holders.append(node)
+            missing = list(
+                {
+                    node[hop]
+                    for node in holders
+                    if (target, node[hop]) not in loaded
                 }
-                missing = [
-                    identity
-                    for identity in wanted
-                    if (target_name, identity) not in loaded
-                ]
-                if missing:
-                    rows = self.repository.get_many(
-                        target_name,
-                        missing,
-                        row_criteria=self.security.row_criteria(target_name, "read"),
-                        criteria_parameters=parameters,
-                    )
-                    for identity in missing:
-                        row = rows.get(identity)
-                        if row is not None and not self.security.row_allowed(
-                            target_name, "read", row, context
-                        ):
-                            row = None
-                        loaded[(target_name, identity)] = row
-                current = [
-                    loaded.get((target_name, row.get(str(hop))))
-                    if row is not None and row.get(str(hop)) is not None
-                    else None
-                    for row in current
-                ]
-            for values, reached in zip(resolved, current):
-                values[field.name] = (
-                    reached.get(str(path["field"]))
-                    if reached is not None
-                    else None
+            )
+            if missing:
+                rows = self.repository.get_many(
+                    target,
+                    missing,
+                    row_criteria=self.security.row_criteria(target, "read"),
+                    criteria_parameters=parameters,
                 )
+                for identity in missing:
+                    row = rows.get(identity)
+                    if row is not None and not self.security.row_allowed(
+                        target, "read", row, context
+                    ):
+                        row = None
+                    loaded[(target, identity)] = row
+            for node in holders:
+                reached = loaded[(target, node[hop])]
+                node[hop] = dict(reached) if reached is not None else None
+        for values, subject in zip(resolved, subjects):
+            for field in readable:
+                values[field.name] = calculate(field, subject)
         return resolved
 
     def _relationship_plan(
@@ -2390,18 +2422,7 @@ class RecordsService:
         return RelationshipLoadPlan(
             loads=tuple(loads.values()),
             entity_criteria=entity_criteria,
-            reference_paths=tuple(
-                ReferencePath(
-                    name=field.name,
-                    hops=tuple(
-                        (str(hop), str(target))
-                        for hop, target in field.metadata["reference_path"]["hops"]
-                    ),
-                    field=str(field.metadata["reference_path"]["field"]),
-                )
-                for field in self.model.entity(entity_name).fields.values()
-                if field.metadata.get("reference_path") is not None
-            ),
+            calculated=self._calculated_fields(self.model.entity(entity_name)),
             criteria_paths=declared_walks,
             criteria_parameters=self.security.policy_parameters(context),
             max_depth=self.relationship_max_depth,
@@ -2419,24 +2440,23 @@ class RecordsService:
     ) -> dict[str, Any]:
         values = deepcopy(dict(source))
         withheld: set[str] = set()
+        # The queryable calculated fields first, worked out on a copy of
+        # the row with its references followed -- a page hands its batch
+        # in, a single record walks alone. Whatever is left is a value over
+        # the record in hand, and may read these.
+        if path_values is None:
+            path_values = self._calculated_values(entity, [values], context)[0]
+        for field_name, value in path_values.items():
+            values[field_name] = value
+            if value is PROTECTED:
+                # Named here so the sentinel itself is what the record
+                # carries: everything downstream tests it by identity, and
+                # a copied value would pass as data.
+                withheld.add(field_name)
         for field_name, field in entity.fields.items():
             computed = field.metadata.get("computed")
             if computed and computed.get("materialization") == "virtual":
-                if field.metadata.get("reference_path") is not None:
-                    # Evaluating `course.course_type.name` over a row that
-                    # holds only the course's key reaches nothing; the path
-                    # is walked through the rows it names instead. A page
-                    # hands its batch in, a single record walks alone.
-                    if path_values is None:
-                        path_values = self._reference_path_values(
-                            entity, [values], context
-                        )[0]
-                    values[field_name] = path_values.get(field_name)
-                    if values[field_name] is PROTECTED:
-                        # Named here so the sentinel itself is what the
-                        # record carries: everything downstream tests it by
-                        # identity, and a copied value would pass as data.
-                        withheld.add(field_name)
+                if field_name in path_values:
                     continue
                 try:
                     values[field_name] = evaluate_expression(

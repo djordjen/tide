@@ -1,0 +1,182 @@
+"""Calculated fields a query can ask about, worked out over a row in hand.
+
+A virtual computed field whose expression is one value from one row is
+marked ``queryable`` by the compiler. A database computes it where the rows
+are read; this module is the other half -- the same value worked out in
+Python, for the record a person reads and for a repository that holds plain
+rows. Both halves answer at the scale a decimal field declares, so the
+value shown is the value a filter compares.
+
+It sits beside ``tide.appearance`` and ``tide.temporal`` for their reason:
+the repositories and the records service both need it, and neither may
+import the other.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, Mapping, MutableMapping
+
+from tide.compiler.expressions import EVALUATION_ERRORS, evaluate_expression
+from tide.compiler.normalized import NormalizedEntity, NormalizedField
+
+Walk = tuple[tuple[str, str], ...]
+"""Reference hops from a row: each a reference field and the entity it targets."""
+
+_STORED_VALUE = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+
+
+@dataclass(frozen=True, slots=True)
+class CalculationStep:
+    """One calculated field to work out, and the row to work it out on.
+
+    ``prefix`` names the reference fields walked from the root row to reach
+    that row; empty is the root itself.
+    """
+
+    prefix: tuple[str, ...]
+    name: str
+    expression: str
+    field_type: str
+    scale: int | None
+
+    @property
+    def reads_a_stored_value(self) -> bool:
+        """Whether the expression only names a value some row stores.
+
+        Such a value already has the shape its own column gave it, and is
+        handed on as it is -- by the SQL translator too.
+        """
+
+        return _STORED_VALUE.fullmatch(self.expression.strip()) is not None
+
+
+@dataclass(frozen=True, slots=True)
+class CalculatedField:
+    """A queryable calculated field of one entity, ready to be worked out.
+
+    ``walks`` are the reference chains its expression reaches through, each
+    to be loaded onto a copy of the row first; ``steps`` are the calculated
+    fields it is built from, innermost first, ending with the field itself.
+    """
+
+    name: str
+    walks: tuple[Walk, ...]
+    steps: tuple[CalculationStep, ...]
+
+
+def is_queryable(field: NormalizedField) -> bool:
+    """Whether a query can ask a database about a field.
+
+    A stored field is a column. A virtual computed field is one only when
+    the compiler marked it: an expression of one value from one row.
+    """
+
+    computed = field.metadata.get("computed")
+    if field.metadata["type"] in {"collection", "file"}:
+        return False
+    if not computed or computed.get("materialization") != "virtual":
+        return True
+    return field.metadata.get("queryable") is not None
+
+
+def calculated_fields(
+    entity: NormalizedEntity,
+    entities: Mapping[str, NormalizedEntity],
+) -> tuple[CalculatedField, ...]:
+    """Every queryable calculated field ``entity`` declares."""
+
+    result: list[CalculatedField] = []
+    for field in entity.fields.values():
+        shape = field.metadata.get("queryable")
+        if shape is None:
+            continue
+        reads = tuple(
+            (tuple((str(hop), str(target)) for hop, target in hops), str(name))
+            for hops, name in shape["reads"]
+        )
+        steps = [
+            _step(entity, entities, tuple(str(part) for part in prefix), str(name))
+            for prefix, name, _expression in shape["computes"]
+        ]
+        steps.append(_step(entity, entities, (), field.name))
+        result.append(
+            CalculatedField(
+                name=field.name,
+                walks=tuple(dict.fromkeys(hops for hops, _name in reads)),
+                steps=tuple(steps),
+            )
+        )
+    return tuple(result)
+
+
+def _step(
+    entity: NormalizedEntity,
+    entities: Mapping[str, NormalizedEntity],
+    prefix: tuple[str, ...],
+    name: str,
+) -> CalculationStep:
+    owner = entity
+    for hop in prefix:
+        owner = entities[str(owner.fields[hop].target_entity)]
+    metadata = owner.fields[name].metadata
+    scale = metadata.get("scale")
+    return CalculationStep(
+        prefix=prefix,
+        name=name,
+        expression=str(metadata["computed"]["expression"]),
+        field_type=str(metadata["type"]),
+        scale=scale if isinstance(scale, int) else None,
+    )
+
+
+def calculate(field: CalculatedField, subject: MutableMapping[str, Any]) -> Any:
+    """Work ``field`` out on ``subject``, a row with its walks followed.
+
+    ``subject`` is written to: every step leaves its answer on the row it
+    was worked out on, which is how a later step reads an earlier one. A
+    row a walk did not reach leaves nothing to work out, and whatever
+    reads it finds nothing there.
+    """
+
+    for step in field.steps:
+        node: Any = subject
+        for hop in step.prefix:
+            node = node.get(hop) if isinstance(node, MutableMapping) else None
+        if isinstance(node, MutableMapping):
+            node[step.name] = _answer(step, node)
+    return subject.get(field.name)
+
+
+def _answer(step: CalculationStep, row: Mapping[str, Any]) -> Any:
+    try:
+        value = evaluate_expression(step.expression, row)
+    except EVALUATION_ERRORS:
+        # A value this row's stored fields defeat -- a null or a zero
+        # divisor in a row TIDE did not write -- reads as empty.
+        return None
+    if step.reads_a_stored_value:
+        return value
+    return shaped(value, step.field_type, step.scale)
+
+
+def shaped(value: Any, field_type: str, scale: int | None) -> Any:
+    """A calculated value in the shape its field declares.
+
+    A decimal is rounded to the declared scale, half away from zero -- what
+    ``ROUND`` answers on SQL Server and SQLite alike -- so a division reads
+    as ``166.6667`` to a person, to a sort and to a filter.
+    """
+
+    if (
+        field_type == "decimal"
+        and scale is not None
+        and isinstance(value, (int, Decimal))
+        and not isinstance(value, bool)
+    ):
+        return Decimal(value).quantize(
+            Decimal(1).scaleb(-scale), rounding=ROUND_HALF_UP
+        )
+    return value

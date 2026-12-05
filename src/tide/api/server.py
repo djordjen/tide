@@ -1646,8 +1646,8 @@ def build_fastapi_app(
                 pdf=pdf_available(),
                 spreadsheet=SPREADSHEET_AVAILABLE,
             ),
-            path_readable=lambda entity_name, path: (
-                records.reference_path_readable(entity_name, path, context)
+            path_readable=lambda entity_name, field_name: (
+                records.calculated_field_readable(entity_name, field_name, context)
             ),
             filter_usable=lambda view_name, filter_name: (
                 records.named_filter_usable(view_name, filter_name, context)

@@ -557,24 +557,24 @@ def test_usable_filters_are_the_ones_a_query_would_accept(
 # --- the compiler and the SQL preflight ---------------------------------------
 
 
-def test_a_filter_over_a_value_no_database_stores_is_refused_at_compile(
+def test_a_filter_over_a_value_no_query_can_compute_is_refused_at_compile(
     tmp_path: Path,
 ) -> None:
-    """A virtual computed field is worked out per record in Python; a filter
-    has to run where the rows are read."""
+    """A calculated field that reads a collection is worked out per record
+    in Python; a filter has to run where the rows are read. The refusal
+    says what to write instead, because the filter itself may count."""
 
     order = ORDER + (
-        "  label:\n"
-        "    type: string\n"
-        "    length: 80\n"
+        "  line_count:\n"
+        "    type: integer\n"
         "    computed:\n"
-        "      expression: \"concat(code, ' / ', status)\"\n"
+        "      expression: count(lines)\n"
         "      materialization: virtual\n"
     )
     browse = ORDER_BROWSE + (
-        "  labelled:\n"
-        "    label: Labelled\n"
-        "    criteria: \"label == 'A-1 / draft'\"\n"
+        "  lined:\n"
+        "    label: With lines\n"
+        "    criteria: 'line_count > 0'\n"
     )
 
     with pytest.raises(CompilationFailed) as caught:
@@ -584,38 +584,52 @@ def test_a_filter_over_a_value_no_database_stores_is_refused_at_compile(
         diagnostic.code: diagnostic.message for diagnostic in caught.value.diagnostics
     }
     assert set(diagnostics) == {"TIDE296"}
-    assert "'label'" in diagnostics["TIDE296"]
+    assert "'line_count'" in diagnostics["TIDE296"]
+    assert "write 'count(lines)' in the filter itself" in diagnostics["TIDE296"]
 
 
-def test_a_path_computed_field_is_refused_with_the_path_to_write(
-    tmp_path: Path,
+@pytest.mark.parametrize("adapter", ("memory", "sql"))
+def test_a_filter_may_read_a_calculated_field_a_query_can_compute(
+    tmp_path: Path, adapter: str
 ) -> None:
-    """A field that is only a path names a stored value, and the filter can
-    name it directly -- so the refusal says how."""
+    """One value worked out from one row is as good as a column to a
+    filter -- a path through a reference, or text built from the row."""
 
     order = ORDER + (
         "  customer_name:\n"
         "    type: string\n"
-        "    length: 60\n"
         "    computed:\n"
         "      expression: customer.name\n"
-        "      materialization: virtual\n"
+        "  label:\n"
+        "    type: string\n"
+        "    computed:\n"
+        "      expression: \"concat(code, ' / ', status)\"\n"
     )
     browse = ORDER_BROWSE + (
         "  named_acme:\n"
         "    label: Named ACME\n"
         "    criteria: \"customer_name == 'ACME'\"\n"
+        "  labelled:\n"
+        "    label: Labelled\n"
+        "    criteria: \"label == 'A-1 / draft'\"\n"
     )
-    with pytest.raises(CompilationFailed) as caught:
-        compile_project(_project(tmp_path, order_browse=browse, order=order))
+    model = compile_project(_project(tmp_path, order_browse=browse, order=order))
+    if adapter == "memory":
+        repository: InMemoryRepository | SQLAlchemyRepository = InMemoryRepository()
+    else:
+        repository = SQLAlchemyRepository(model, "sqlite+pysqlite:///:memory:")
+        repository.create_schema()
+    _seed(repository)
+    try:
+        records = RecordsService(model, repository)
 
-    messages = [
-        diagnostic.message
-        for diagnostic in caught.value.diagnostics
-        if diagnostic.code == "TIDE296"
-    ]
-    assert len(messages) == 1
-    assert "write 'customer.name' instead" in messages[0]
+        # Order 6 belongs to an archived customer who is also called ACME:
+        # the row policy hides that customer from the walk.
+        assert _ids(records, _named("named_acme")) == [1, 2]
+        assert _ids(records, _named("labelled")) == [1]
+    finally:
+        if isinstance(repository, SQLAlchemyRepository):
+            repository.dispose()
 
 
 def test_readiness_refuses_a_filter_sql_cannot_run(

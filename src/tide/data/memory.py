@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from threading import RLock, get_ident
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
+from tide.calculated import calculate
 from tide.compiler.expressions import evaluate_expression
 from tide.data.repository import (
     DeleteCollection,
@@ -21,7 +22,6 @@ from tide.data.repository import (
     OnWritten,
     QuerySpec,
     RelationshipLoadPlan,
-    ReferencePath,
     RowPolicyMismatch,
     SoftDeleteMarker,
     SortField,
@@ -205,6 +205,19 @@ class InMemoryRepository:
                 _apply_relationship_plan(entity, record, relationships, depth=0)
                 for record in records
             ]
+        if relationships is not None and relationships.calculated:
+            # Calculated fields are worked out onto each row before any
+            # criterion, filter, sort or boundary reads them, so every
+            # later step sees a plain value. The walks are followed on a
+            # copy: the row that is returned keeps its references as
+            # identities.
+            for record in records:
+                subject = dict(record)
+                for field in relationships.calculated:
+                    for walk in field.walks:
+                        self._follow(subject, walk, relationships)
+                for field in relationships.calculated:
+                    record[field.name] = calculate(field, subject)
         follows = relationships is not None and bool(relationships.criteria_paths)
         records = [
             record
@@ -225,14 +238,6 @@ class InMemoryRepository:
                 for criteria in row_criteria
             )
         ]
-        if relationships is not None and relationships.reference_paths:
-            # Path fields are resolved onto each row before any filter, sort
-            # or boundary reads them, so every later step sees a plain value.
-            for record in records:
-                for path in relationships.reference_paths:
-                    record[path.name] = self._reference_path_value(
-                        record, path, relationships
-                    )
         for condition in filters:
             records = [
                 record for record in records if matches_filter(record, condition)
@@ -290,37 +295,6 @@ class InMemoryRepository:
             value = deepcopy(stored)
             current[name] = value
         self._follow(value, rest, plan)
-
-    def _reference_path_value(
-        self,
-        record: Mapping[str, Any],
-        path: ReferencePath,
-        plan: RelationshipLoadPlan,
-    ) -> Any:
-        """Walk a path's references; anything unreachable reads as null.
-
-        A row the target's read criteria refuse -- a policy, or a deleted
-        marker -- is as absent as one that was never there, which is what
-        the SQL adapter's correlated subquery answers too.
-        """
-
-        criteria = dict(plan.entity_criteria)
-        current: Mapping[str, Any] | None = record
-        for hop, target in path.hops:
-            identity = current.get(hop) if current is not None else None
-            if identity is None:
-                return None
-            current = self._records.get(target, {}).get(identity)
-            if current is None or not all(
-                bool(
-                    evaluate_expression(
-                        expression, current, parameters=plan.criteria_parameters
-                    )
-                )
-                for expression in criteria.get(target, ())
-            ):
-                return None
-        return current.get(path.field) if current is not None else None
 
     @scoped(writes=False)
     def distinct(

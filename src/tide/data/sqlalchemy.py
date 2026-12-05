@@ -37,6 +37,7 @@ from sqlalchemy import (
     func,
     inspect,
     insert,
+    literal,
     or_,
     select,
     update,
@@ -76,7 +77,11 @@ from tide.data.repository import (
     WriteIntegrityError,
     SortField,
 )
-from tide.data.sql_expressions import QueryTranslationError, translate_expression
+from tide.data.sql_expressions import (
+    QueryTranslationError,
+    translate_expression,
+    translate_value,
+)
 from tide.temporal import seconds_from_time, time_from_seconds
 from tide.runtime.errors import (
     ConcurrencyError,
@@ -462,6 +467,27 @@ class SQLAlchemyRepository:
                         f"filter {name!r} of view {view.name} cannot run in "
                         f"SQL: {error}"
                     ) from error
+        # And a calculated field the compiler marked queryable is an
+        # expression any grid may sort or filter by.
+        for entity in self.model.entities.values():
+            table = self.table(entity.name)
+            for field in entity.fields.values():
+                if field.metadata.get("queryable") is None:
+                    continue
+                try:
+                    translate_value(
+                        field.name,
+                        model=self.model,
+                        entity=entity,
+                        columns=table.c,
+                        tables=self._tables,
+                        relationship_criteria=relationship_criteria,
+                    )
+                except QueryTranslationError as error:
+                    raise QueryTranslationError(
+                        f"calculated field {entity.name}.{field.name} cannot "
+                        f"run in SQL: {error}"
+                    ) from error
 
     @scoped(writes=True)
     def seed(
@@ -515,9 +541,15 @@ class SQLAlchemyRepository:
             criteria_parameters=criteria_parameters,
             relationships=relationships,
         )
+        table = self.table(entity)
+        calculated = [
+            (sort.field, _sort_label(index))
+            for index, sort in enumerate(query.sort)
+            if sort.field not in table.c
+        ]
         with self._reading() as connection:
             rows = connection.execute(statement).mappings().all()
-            return [
+            records = [
                 self._hydrate(
                     connection,
                     entity,
@@ -527,6 +559,10 @@ class SQLAlchemyRepository:
                 )
                 for row in rows
             ]
+        for record, row in zip(records, rows):
+            for name, label in calculated:
+                record[name] = row[label]
+        return records
 
     def _query_statement(
         self,
@@ -564,11 +600,18 @@ class SQLAlchemyRepository:
         statement = select(table)
         if predicates:
             statement = statement.where(and_(*predicates))
-        for sort in query.sort:
+        for index, sort in enumerate(query.sort):
             column = resolve(sort.field)
             if column is None:
                 raise QueryTranslationError(
                     f"field {entity}.{sort.field} is not stored and cannot be sorted in SQL"
+                )
+            if sort.field not in table.c:
+                # What the rows were ordered by comes back beside them: a
+                # page boundary must be the database's own answer, not a
+                # second calculation hoped to agree with it.
+                statement = statement.add_columns(
+                    column.label(_sort_label(index))
                 )
             null_rank = _sort_null_rank(column, sort.descending)
             statement = statement.order_by(
@@ -618,26 +661,25 @@ class SQLAlchemyRepository:
         relationships: RelationshipLoadPlan | None,
         criteria_parameters: Mapping[str, Any],
     ) -> Any:
-        """Name a query field's SQL: its column, or its path's subquery.
+        """Name a query field's SQL: its column, or its calculation.
 
-        A path field is a correlated scalar subquery through the references
-        it names, built by the same translator row policies use -- so each
-        row it passes through is held to its own read criteria, and one
-        that fails them reads as null.
+        A calculated field the compiler marked queryable is its expression,
+        translated by the same translator row policies use -- so a row it
+        walks to through a reference is held to its own read criteria, and
+        one that fails them reads as null.
         """
 
-        paths = {
-            path.name: path
-            for path in (relationships.reference_paths if relationships else ())
-        }
         normalized = self.model.entity(entity)
 
         def resolve(name: str) -> Any:
-            path = paths.get(name)
-            if path is None:
-                return table.c.get(name)
-            return translate_expression(
-                path.expression,
+            column = table.c.get(name)
+            if column is not None:
+                return column
+            field = normalized.fields.get(name)
+            if field is None or field.metadata.get("queryable") is None:
+                return None
+            return translate_value(
+                name,
                 model=self.model,
                 entity=normalized,
                 columns=table.c,
@@ -1741,6 +1783,10 @@ def _scalar_values(entity: NormalizedEntity, values: Mapping[str, Any]) -> dict[
     }
 
 
+def _sort_label(index: int) -> str:
+    return f"tide_sort_{index}"
+
+
 def _filter_predicate(
     entity: NormalizedEntity,
     table: Table,
@@ -1812,6 +1858,10 @@ def _cursor_predicate(
         if boundary_value is None:
             prefix.append(column.is_(None))
             continue
+        if isinstance(boundary_value, bool):
+            # A bare True is a constant to SQLAlchemy, and a constant may
+            # only be tested for equality; as a bound value it orders.
+            boundary_value = literal(boundary_value)
         comparison = (
             column < boundary_value
             if sort.descending

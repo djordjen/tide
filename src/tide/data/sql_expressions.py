@@ -29,11 +29,15 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.elements import Case, ColumnElement
 from sqlalchemy.sql.functions import FunctionElement
-from sqlalchemy.sql.selectable import FromClause
+from sqlalchemy.sql.selectable import FromClause, ScalarSelect
 
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+)
 from tide.runtime.errors import TideRuntimeError
 
 PARAMETER_PATTERN = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -163,6 +167,74 @@ def translate_expression(
     _policy_stack: frozenset[str] | None = None,
     _alias_prefix: str = "tide_rel",
 ) -> ColumnElement[bool]:
+    """A boolean expression as a predicate a WHERE clause can hold."""
+
+    result = _translate(
+        expression,
+        model=model,
+        entity=entity,
+        columns=columns,
+        tables=tables,
+        parameters=parameters,
+        relationship_criteria=relationship_criteria,
+        policy_stack=_policy_stack,
+        alias_prefix=_alias_prefix,
+    )
+    if not isinstance(result, ColumnElement):
+        raise QueryTranslationError(
+            f"row criteria {expression!r} did not produce a SQL predicate"
+        )
+    return _truth(result)
+
+
+def translate_value(
+    expression: str,
+    *,
+    model: ApplicationModel,
+    entity: NormalizedEntity,
+    columns: Mapping[str, ColumnElement[Any]],
+    tables: Mapping[str, FromClause] | None = None,
+    parameters: Mapping[str, Any] | None = None,
+    relationship_criteria: Mapping[str, tuple[str, ...]] | None = None,
+) -> ColumnElement[Any]:
+    """An expression as a value: something to order by, compare or select.
+
+    What a query names when it sorts or filters by a calculated field. A
+    yes/no comes back as a value rather than a predicate, because SQL
+    Server keeps the two apart and only a value can be ordered by.
+    """
+
+    result = _translate(
+        expression,
+        model=model,
+        entity=entity,
+        columns=columns,
+        tables=tables,
+        parameters=parameters,
+        relationship_criteria=relationship_criteria,
+        policy_stack=None,
+        alias_prefix="tide_rel",
+    )
+    if isinstance(result, _CollectionSQL):
+        raise QueryTranslationError(
+            f"collection path {result.path!r} is not one value"
+        )
+    return result if isinstance(result, ColumnElement) else literal(result)
+
+
+def _translate(
+    expression: str,
+    *,
+    model: ApplicationModel,
+    entity: NormalizedEntity,
+    columns: Mapping[str, ColumnElement[Any]],
+    tables: Mapping[str, FromClause] | None,
+    parameters: Mapping[str, Any] | None,
+    relationship_criteria: Mapping[str, tuple[str, ...]] | None,
+    policy_stack: frozenset[str] | None,
+    alias_prefix: str,
+    calculating: frozenset[tuple[str, str]] = frozenset(),
+) -> Any:
     rewritten = PARAMETER_PATTERN.sub(r"__tide_parameter_\1", expression)
     try:
         tree = ast.parse(rewritten, mode="eval")
@@ -178,15 +250,23 @@ def translate_expression(
         tables=tables,
         parameters=parameters or {},
         relationship_criteria=relationship_criteria or {},
-        policy_stack=_policy_stack or frozenset({entity.name}),
-        alias_prefix=_alias_prefix,
+        policy_stack=policy_stack or frozenset({entity.name}),
+        alias_prefix=alias_prefix,
+        calculating=calculating,
     )
-    result = translator.visit(tree)
-    if not isinstance(result, ColumnElement):
-        raise QueryTranslationError(
-            f"row criteria {expression!r} did not produce a SQL predicate"
-        )
-    return result
+    return translator.visit(tree)
+
+
+def _truth(value: Any) -> Any:
+    """A yes/no *value* as the predicate a boolean context needs.
+
+    A conditional's answer and a value read through a reference are
+    values; SQL Server will not take one where it wants a condition.
+    """
+
+    if isinstance(value, (Case, ScalarSelect)):
+        return value == true()
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +291,9 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
         relationship_criteria: Mapping[str, tuple[str, ...]],
         policy_stack: frozenset[str],
         alias_prefix: str,
+        calculating: frozenset[tuple[str, str]] = frozenset(),
     ) -> None:
+        self.calculating = calculating
         self.source = source
         self.model = model
         self.entity = entity
@@ -286,6 +368,8 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
         return operation(left, right)
 
     def visit_BoolOp(self, node: ast.BoolOp) -> Any:
+        # A yes/no value among these needs no help: SQLAlchemy compares it
+        # for a dialect that keeps values and conditions apart.
         values = [
             self._scalar(self.visit(value), "boolean operator")
             for value in node.values
@@ -301,7 +385,7 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
     def visit_UnaryOp(self, node: ast.UnaryOp) -> Any:
         value = self._scalar(self.visit(node.operand), "unary operator")
         if isinstance(node.op, ast.Not):
-            return not_(value)
+            return not_(_truth(value))
         if isinstance(node.op, ast.USub):
             return -value
         if isinstance(node.op, ast.UAdd):
@@ -358,7 +442,7 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
             condition, then, otherwise = (
                 self._scalar(argument, "iif") for argument in arguments
             )
-            return case((condition, then), else_=otherwise)
+            return case((_truth(condition), then), else_=otherwise)
         if name == "concat" and arguments:
             parts = [
                 _text_part(self._scalar(argument, "concat")) for argument in arguments
@@ -513,6 +597,33 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
                     )
                 continue
 
+            computed = field.metadata.get("computed")
+            if computed and computed.get("materialization") == "virtual":
+                # A calculated field: nothing is stored, so its expression
+                # is translated in place, on the row the path has reached.
+                if not last:
+                    raise QueryTranslationError(
+                        f"field {current_entity.name}.{part} is not a relationship"
+                    )
+                value = self._calculated(current_entity, current_from, field)
+                if through_collection:
+                    return _CollectionSQL(
+                        value=value,
+                        from_clauses=tuple(from_clauses),
+                        predicates=tuple(predicates),
+                        root=root,
+                        path=".".join(parts),
+                    )
+                if from_clauses:
+                    return (
+                        select(value)
+                        .select_from(*from_clauses)
+                        .where(and_(*predicates))
+                        .correlate(root)
+                        .scalar_subquery()
+                    )
+                return value
+
             column = self._column(current_entity, current_from, part)
             if field_type == "reference" and not last:
                 target_name = field.target_entity
@@ -561,6 +672,46 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
             return column
 
         raise QueryTranslationError("empty field path")
+
+    def _calculated(
+        self,
+        entity: NormalizedEntity,
+        from_clause: FromClause,
+        field: NormalizedField,
+    ) -> ColumnElement[Any]:
+        """A calculated field's value on the row ``from_clause`` stands for."""
+
+        key = (entity.name, field.name)
+        if field.metadata.get("queryable") is None or key in self.calculating:
+            raise QueryTranslationError(
+                f"field {entity.name}.{field.name} is not stored and cannot be queried in SQL"
+            )
+        tables = dict(self.tables or {})
+        tables[entity.name] = from_clause
+        self._relationship_index += 1
+        expression = str(field.metadata["computed"]["expression"])
+        value = _translate(
+            expression,
+            model=self.model,
+            entity=entity,
+            columns=(
+                self.columns
+                if entity.name == self.entity.name
+                and from_clause is self._root_table()
+                else from_clause.c
+            ),
+            tables=tables,
+            parameters=self.parameters,
+            relationship_criteria=self.relationship_criteria,
+            policy_stack=self.policy_stack,
+            alias_prefix=f"{self.alias_prefix}_{self._relationship_index}_calc",
+            calculating=self.calculating | {key},
+        )
+        if isinstance(value, _CollectionSQL):
+            raise QueryTranslationError(
+                f"field {entity.name}.{field.name} reads a collection"
+            )
+        return _shaped(field, expression, value)
 
     def _root_table(self) -> FromClause:
         if self.tables is not None and self.entity.name in self.tables:
@@ -666,6 +817,54 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
 
     def _collection_count(self, collection: _CollectionSQL) -> ColumnElement[Any]:
         return self._collection_select(collection, func.count()).scalar_subquery()
+
+
+_STORED_VALUE = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
+_PREDICATES = (ast.Compare, ast.BoolOp)
+_PREDICATE_CALLS = frozenset({"is_empty", "any", "all"})
+
+
+def _shaped(field: NormalizedField, expression: str, value: Any) -> ColumnElement[Any]:
+    """A calculated value in the shape its field declares.
+
+    The Python half is ``tide.calculated.shaped``; the two must agree. A
+    decimal is rounded to the declared scale, so the database orders and
+    compares the number a person reads. A yes/no worked out by a
+    comparison becomes a value, which is what can be ordered by and what
+    a filter compares.
+    """
+
+    if not isinstance(value, ColumnElement):
+        value = literal(value)
+    if _STORED_VALUE.fullmatch(expression.strip()) is not None:
+        # Names a value some row stores: already in its own column's shape.
+        return value
+    field_type = field.metadata["type"]
+    scale = field.metadata.get("scale")
+    if field_type == "decimal" and isinstance(scale, int):
+        return cast(
+            func.round(value, scale),
+            Numeric(
+                precision=field.metadata.get("precision"),
+                scale=scale,
+                asdecimal=True,
+            ),
+        )
+    if field_type == "boolean":
+        body = ast.parse(
+            PARAMETER_PATTERN.sub(r"__tide_parameter_\1", expression), mode="eval"
+        ).body
+        if (
+            isinstance(body, _PREDICATES)
+            or (isinstance(body, ast.UnaryOp) and isinstance(body.op, ast.Not))
+            or (
+                isinstance(body, ast.Call)
+                and isinstance(body.func, ast.Name)
+                and body.func.id in _PREDICATE_CALLS
+            )
+        ):
+            return case((value, true()), else_=false())
+    return value
 
 
 def _text_part(value: Any) -> ColumnElement[Any]:

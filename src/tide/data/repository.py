@@ -18,6 +18,8 @@ from typing import (
     runtime_checkable,
 )
 
+from tide.calculated import CalculatedField
+
 
 NO_PARAMETERS: Mapping[str, Any] = MappingProxyType({})
 """Empty binding set for row criteria that name no ``$`` parameter."""
@@ -88,30 +90,14 @@ class RelationshipLoad:
 
 
 @dataclass(frozen=True, slots=True)
-class ReferencePath:
-    """A query field whose value another row stores, reached by references.
-
-    ``name`` is what filters and sorts call it -- the computed field -- and
-    the rest says where its value lives: each hop a reference field and the
-    entity it targets, then the stored field on the last of them.
-    """
-
-    name: str
-    hops: tuple[tuple[str, str], ...]
-    field: str
-
-    @property
-    def expression(self) -> str:
-        return ".".join((*(hop for hop, _target in self.hops), self.field))
-
-
-@dataclass(frozen=True, slots=True)
 class RelationshipLoadPlan:
     loads: tuple[RelationshipLoad, ...] = ()
     entity_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    # The root entity's path fields, so a filter, a sort, a page boundary
-    # or a distinct list naming one resolves it instead of refusing it.
-    reference_paths: tuple[ReferencePath, ...] = ()
+    # The root entity's queryable calculated fields. A SQL adapter
+    # translates one from the model when a query names it; an adapter
+    # holding plain rows works each out, so a filter, a sort, a page
+    # boundary or a distinct list naming one finds a value there.
+    calculated: tuple[CalculatedField, ...] = ()
     # Every relationship walk the root query's declared criteria make,
     # each as its (field, target entity) hops. A SQL adapter joins from
     # the expression itself; an adapter evaluating a stored row needs to

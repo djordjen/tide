@@ -88,7 +88,7 @@ def build_presentation_manifest(
     base_path: str,
     export_formats: tuple[str, ...] = (),
     report_formats: tuple[str, ...] = ("csv", "html"),
-    path_readable: Callable[[str, Mapping[str, Any]], bool] | None = None,
+    path_readable: Callable[[str, str], bool] | None = None,
     filter_usable: Callable[[str, str], bool] | None = None,
 ) -> TidePresentationManifest:
     """Build the safe presentation subset available to one principal.
@@ -97,10 +97,10 @@ def build_presentation_manifest(
     accepted for this principal -- the records service's own resolver, so a
     filter is never offered that the server would then refuse.
 
-    ``path_readable`` answers whether this principal may read everything a
-    reference-path field passes through. The session's capability lists
-    cannot: they describe REST-exposed entities, and a path may cross one
-    that is not exposed at all.
+    ``path_readable`` answers, for (entity, field), whether this principal
+    may read everything a calculated field reaches through a reference.
+    The session's capability lists cannot: they describe REST-exposed
+    entities, and a walk may cross one that is not exposed at all.
     """
 
     accessible_columns: dict[str, tuple[str, ...]] = {}
@@ -1044,9 +1044,8 @@ def _primary_key(entity: NormalizedEntity) -> str:
 def _path_askable(
     entity: NormalizedEntity,
     name: str,
-    path_readable: Callable[[str, Mapping[str, Any]], bool] | None,
+    path_readable: Callable[[str, str], bool] | None,
 ) -> bool:
-    path = entity.field(name).metadata.get("reference_path")
-    if path is None or path_readable is None:
+    if entity.field(name).metadata.get("queryable") is None or path_readable is None:
         return True
-    return path_readable(entity.name, path)
+    return path_readable(entity.name, name)

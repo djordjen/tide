@@ -13,6 +13,7 @@ from tide.labels import humanize as _humanize
 from tide.compiler.expressions import (
     POLICY_PARAMETERS,
     ExpressionResult,
+    scalar_shape,
     validate_expression,
 )
 from tide.compiler.normalized import (
@@ -229,6 +230,7 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
     )
 
     normalized_entities: dict[str, NormalizedEntity] = {}
+    shapes = _queryable_shapes(entities)
     for entity_name in sorted(entities):
         entity = entities[entity_name]
         normalized_fields = {
@@ -239,7 +241,7 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
                         **field.model_dump(
                             mode="python", by_alias=True, exclude_none=True
                         ),
-                        **_reference_path_metadata(entity, field, entities),
+                        **_queryable_metadata(entity, field_name, shapes),
                     }
                 ),
                 target_entity=field.target,
@@ -1573,14 +1575,22 @@ def _validate_entities(
                     # validates against the target entity -- and with no
                     # declared parameters, which is the static gate: a ``$``
                     # binding stays refused until a slice gives it a meaning.
-                    _validate_expression_at(
-                        field.lookup_filter,
+                    _refuse_calculated_reads(
+                        _validate_expression_at(
+                            field.lookup_filter,
+                            entities[field.target],
+                            entities,
+                            document,
+                            (*field_path, "lookup_filter"),
+                            diagnostics,
+                            expected_type="boolean",
+                        ),
+                        "a lookup filter",
                         entities[field.target],
                         entities,
                         document,
                         (*field_path, "lookup_filter"),
                         diagnostics,
-                        expected_type="boolean",
                     )
             if field.generated_by:
                 _validate_handler_reference(
@@ -1947,6 +1957,7 @@ def _validate_views(
     presets: dict[str, Any],
     diagnostics: list[Diagnostic],
 ) -> None:
+    shapes = _queryable_shapes(entities)
     for entity_name, entity in entities.items():
         for field_name, field in entity.fields.items():
             if field.lookup_view is None:
@@ -2140,24 +2151,21 @@ def _validate_views(
                 diagnostics,
                 expected_type="boolean",
             )
-            # A filter runs where the rows are read, and a virtual computed
-            # field is worked out per record after they have been: there is
-            # nothing for the query to compare.
+            # A filter runs where the rows are read. A calculated field a
+            # database can compute there is as good as a column; one it
+            # cannot is worked out per record after the rows are in hand,
+            # and there is nothing for the query to compare.
             for dependency in checked.dependencies:
-                unstored = _unstored_step(entity, entities, dependency)
+                unstored = _unqueryable_step(entity, entities, dependency, shapes)
                 if unstored is None:
                     continue
-                step, expression = unstored
-                hint = (
-                    f"; write {expression!r} instead"
-                    if _PLAIN_PATH.fullmatch(expression)
-                    else "; filter on what it is computed from"
-                )
+                step, expression, reason = unstored
                 _add(
                     diagnostics,
                     "TIDE296",
-                    f"filter {filter_name!r} reads {step!r}, a virtual computed "
-                    f"field no database stores{hint}",
+                    f"filter {filter_name!r} reads {step!r}, a calculated "
+                    f"field a query cannot compute: {reason}; write "
+                    f"{expression!r} in the filter itself",
                     document,
                     ("filters", filter_name, "criteria"),
                 )
@@ -3241,17 +3249,26 @@ def _validate_security(
                     (*path, "entity"),
                 )
             else:
-                _validate_expression_at(
-                    policy.criteria,
+                _refuse_calculated_reads(
+                    _validate_expression_at(
+                        policy.criteria,
+                        entity,
+                        entities,
+                        document,
+                        (*path, "criteria"),
+                        diagnostics,
+                        # A row policy may name the caller; the runtime binds
+                        # these as query parameters rather than expanding
+                        # them into text.
+                        parameters=dict(POLICY_PARAMETERS),
+                        expected_type="boolean",
+                    ),
+                    "a row policy",
                     entity,
                     entities,
                     document,
                     (*path, "criteria"),
                     diagnostics,
-                    # A row policy may name the caller; the runtime binds these
-                    # as query parameters rather than expanding them into text.
-                    parameters=dict(POLICY_PARAMETERS),
-                    expected_type="boolean",
                 )
 
         for index, policy in enumerate(security.field_policies):
@@ -3364,18 +3381,59 @@ def _validate_expression_at(
     return result
 
 
-_PLAIN_PATH = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+")
+def _refuse_calculated_reads(
+    result: ExpressionResult,
+    what: str,
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    document: SourceDocument,
+    path: tuple[str | int, ...],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Refuse a rule that is checked again on a row in hand.
+
+    A row policy admits rows in the query and is then checked against
+    each one it returned; a lookup filter narrows a picker and is checked
+    again when a record is committed. The second check reads the stored
+    row, and a calculated field is not on it -- so the rule would pass
+    where the rows are read and fail where they are checked.
+    """
+
+    for dependency in result.dependencies:
+        current = entity
+        parts = dependency.split(".")
+        for index, part in enumerate(parts):
+            field = current.fields.get(part)
+            if field is None:
+                break
+            if field.computed is not None and field.computed.materialization == "virtual":
+                _add(
+                    diagnostics,
+                    "TIDE297",
+                    f"{what} reads {'.'.join(parts[: index + 1])!r}, a "
+                    "calculated field: it is checked again on the stored "
+                    f"row, where nothing is calculated; write "
+                    f"{field.computed.expression!r} in its place",
+                    document,
+                    path,
+                )
+                break
+            target = entities.get(field.target) if field.target else None
+            if target is None:
+                break
+            current = target
 
 
-def _unstored_step(
+def _unqueryable_step(
     entity: EntitySource,
     entities: dict[str, EntitySource],
     dependency: str,
-) -> tuple[str, str] | None:
-    """The first virtual computed field a dotted path reads, if any.
+    shapes: Mapping[tuple[str, str], dict[str, Any] | str],
+) -> tuple[str, str, str] | None:
+    """The first calculated field on a dotted path no query can compute.
 
-    Returned as the path up to and including that field, beside the
-    expression it is computed from.
+    Returned as the path up to and including that field, the expression it
+    is computed from, and why a database cannot answer for it.
     """
 
     current = entity
@@ -3385,7 +3443,14 @@ def _unstored_step(
         if field is None:
             return None
         if field.computed is not None and field.computed.materialization == "virtual":
-            return ".".join(parts[: index + 1]), field.computed.expression
+            shape = shapes.get((current.entity, part))
+            if isinstance(shape, dict):
+                return None
+            return (
+                ".".join(parts[: index + 1]),
+                field.computed.expression,
+                shape or "it is not one value computed from one row",
+            )
         target = entities.get(field.target) if field.target else None
         if target is None:
             return None
@@ -3489,54 +3554,112 @@ def _validate_handler_reference(
         )
 
 
-_BARE_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
-
-
-def _reference_path_metadata(
-    entity: EntitySource,
-    field: FieldSource,
+def _queryable_shapes(
     entities: Mapping[str, EntitySource],
-) -> dict[str, Any]:
-    """Mark a virtual computed field that is nothing but a reference path.
+) -> dict[tuple[str, str], dict[str, Any] | str]:
+    """Say, for every calculated field, whether a query can compute it.
 
-    `course.course_type.name` is a value another row already stores, reached
-    through references. That is the one computed shape a query can sort and
-    filter exactly, and the one a read must load related rows to show, so
-    the compiler resolves it once and every layer reads the answer.
+    A virtual computed field is a value worked out from a record in hand.
+    When its expression is one value from one row -- the row's own columns,
+    a walk through references, arithmetic, the scalar functions, other
+    such fields -- a database can work it out where the rows are read, so
+    the field sorts, filters, pages and enumerates, and a filter may read
+    it. The answer is resolved once here and every layer reads it:
+
+    ``reads``
+        every ``(hops, field)`` the expression reaches through a reference,
+        however deep, each hop a reference field and the entity it targets.
+        A read walks them to load the rows; a principal must be allowed
+        every one of them to be shown, or to ask about, the value.
+    ``computes``
+        the other calculated fields it is built from, innermost first, as
+        ``(reference fields walked, field, expression)`` -- what to work
+        out, and on which row, before the expression itself can be.
+
+    A field no query can compute maps to the reason instead.
     """
 
-    computed = field.computed
-    if computed is None or computed.materialization != "virtual":
-        return {}
-    expression = computed.expression.strip()
-    if _BARE_PATH.fullmatch(expression) is None:
-        return {}
-    *hop_names, terminal_name = expression.split(".")
-    current = entity
-    hops: list[tuple[str, str]] = []
-    for hop_name in hop_names:
-        hop = current.fields.get(hop_name)
-        if hop is None or hop.type != "reference" or hop.target not in entities:
-            return {}
-        hops.append((hop_name, str(hop.target)))
-        current = entities[str(hop.target)]
-    terminal = current.fields.get(terminal_name)
-    if (
-        terminal is None
-        or terminal.type in {"reference", "collection", "file"}
-        or (
-            terminal.computed is not None
-            and terminal.computed.materialization == "virtual"
+    resolved: dict[tuple[str, str], dict[str, Any] | str] = {}
+    visiting: set[tuple[str, str]] = set()
+
+    def resolve(entity_name: str, field_name: str) -> dict[str, Any] | str:
+        key = (entity_name, field_name)
+        if key in resolved:
+            return resolved[key]
+        if key in visiting:
+            # Two fields calculated from each other: nothing is stored at
+            # either end for a query to start from.
+            return "it is calculated from itself"
+        visiting.add(key)
+        try:
+            shape = build(entities[entity_name], entities[entity_name].fields[field_name])
+        finally:
+            visiting.discard(key)
+        resolved[key] = shape
+        return shape
+
+    def build(entity: EntitySource, field: FieldSource) -> dict[str, Any] | str:
+        assert field.computed is not None
+        if field.type in {"reference", "collection", "file"}:
+            return f"a {field.type} is not a value to compare"
+        probe = scalar_shape(
+            field.computed.expression, entity=entity, entities=entities
         )
-    ):
-        return {}
-    return {
-        "reference_path": {
-            "hops": tuple(hops),
-            "entity": current.entity,
-            "field": terminal_name,
+        if probe.refusal is not None:
+            return probe.refusal
+        reads: list[tuple[tuple[tuple[str, str], ...], str]] = []
+        computes: list[tuple[tuple[str, ...], str, str]] = []
+        for dependency in probe.dependencies:
+            current = entity
+            hops: list[tuple[str, str]] = []
+            *walked, terminal_name = dependency.split(".")
+            for hop_name in walked:
+                hop = current.fields.get(hop_name)
+                if hop is None or hop.type != "reference" or hop.target not in entities:
+                    return f"{dependency!r} does not walk references"
+                hops.append((hop_name, str(hop.target)))
+                current = entities[str(hop.target)]
+            terminal = current.fields.get(terminal_name)
+            if terminal is None or terminal.type in {"collection", "file"}:
+                return f"{dependency!r} is not a stored value"
+            prefix = tuple(name for name, _target in hops)
+            if (
+                terminal.computed is not None
+                and terminal.computed.materialization == "virtual"
+            ):
+                nested = resolve(current.entity, terminal_name)
+                if isinstance(nested, str):
+                    return f"it reads {dependency!r}, and {nested}"
+                for inner_prefix, inner_name, inner_expression in nested["computes"]:
+                    computes.append(
+                        ((*prefix, *inner_prefix), inner_name, inner_expression)
+                    )
+                computes.append(
+                    (prefix, terminal_name, terminal.computed.expression)
+                )
+                for inner_hops, inner_field in nested["reads"]:
+                    reads.append(((*hops, *inner_hops), inner_field))
+            if hops:
+                reads.append((tuple(hops), terminal_name))
+        return {
+            "reads": tuple(dict.fromkeys(reads)),
+            "computes": tuple(dict.fromkeys(computes)),
         }
-    }
+
+    for entity_name, entity in entities.items():
+        for field_name, field in entity.fields.items():
+            if field.computed is not None and field.computed.materialization == "virtual":
+                resolve(entity_name, field_name)
+    return resolved
+
+
+def _queryable_metadata(
+    entity: EntitySource,
+    field_name: str,
+    shapes: Mapping[tuple[str, str], dict[str, Any] | str],
+) -> dict[str, Any]:
+    shape = shapes.get((entity.entity, field_name))
+    return {"queryable": shape} if isinstance(shape, dict) else {}
 
 
 def _soft_delete_criteria(entity: EntitySource) -> str | None:

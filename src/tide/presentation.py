@@ -473,8 +473,8 @@ def browse_sortable_fields(
 def _is_queryable(field: NormalizedField) -> bool:
     """Whether a field has something a query can ask a database about.
 
-    A stored field does, and so does a virtual computed field that is
-    nothing but a reference path -- the value another row stores. Any other
+    A stored field does, and so does a calculated field the compiler
+    marked queryable -- one value worked out from one row. Any other
     virtual expression exists only once a record is read.
     """
 
@@ -482,7 +482,7 @@ def _is_queryable(field: NormalizedField) -> bool:
     return not (
         computed
         and computed.get("materialization") == "virtual"
-        and field.metadata.get("reference_path") is None
+        and field.metadata.get("queryable") is None
     )
 
 
@@ -494,7 +494,8 @@ def browse_filterable_fields(
 
     The sortable rule plus references: a reference filters by identity and
     enumerates beside its display names, while a collection is navigation
-    and a virtual computed field has no stored column to ask. A file field
+    and a calculated field that reads a collection is a value on the
+    record, not a question for a query. A file field
     is excluded for the reason it cannot be sorted: enumerating it would
     offer a funnel of attachment keys.
     """

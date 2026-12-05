@@ -128,7 +128,7 @@ ATTENDANCE = (
     "  course_type_name:\n"
     "    type: string\n"
     "    computed: {expression: course.course_type.name, materialization: virtual}\n"
-    # Not a bare path: an arithmetic expression stays out of queries.
+    # Arithmetic over the row's own column: askable like a path is.
     "  double_fee:\n"
     "    type: decimal\n"
     "    precision: 10\n"
@@ -365,22 +365,26 @@ def test_summaries_follow_a_path_filter(runtime: Runtime) -> None:
 # --- what stays refused -------------------------------------------------------
 
 
-def test_a_computed_expression_that_is_not_a_path_stays_out_of_queries(
+def test_an_expression_is_askable_and_neither_kind_is_added_up(
     runtime: Runtime,
 ) -> None:
+    """A path was the first calculated field a query could ask about; an
+    expression over the row's own columns is one now too."""
+
     records, context = runtime
 
-    with pytest.raises(ValueError):
+    assert len(
         records.query(
             "demo.Attendance", QuerySpec(sort=(SortField("double_fee"),)), context
         )
-    with pytest.raises(ValueError):
-        records.query(
-            "demo.Attendance",
-            QuerySpec(filters=(FilterCondition("double_fee", "gt", 1),)),
-            context,
-        )
-    # A path sorts and filters; it is not something to add up.
+    ) == len(ATTENDANCES)
+    # Nobody was charged a fee, so nothing is more than one.
+    assert records.query(
+        "demo.Attendance",
+        QuerySpec(filters=(FilterCondition("double_fee", "gt", 1),)),
+        context,
+    ) == []
+    # A calculated field sorts and filters; it is not something to add up.
     from tide.data import SummaryRequest
 
     with pytest.raises(ValueError):
@@ -434,19 +438,20 @@ def test_a_path_is_no_way_round_a_field_the_reader_may_not_see(
 # --- the declaration ----------------------------------------------------------
 
 
-def test_the_compiler_marks_only_a_bare_path(tmp_path: Path) -> None:
+def test_the_compiler_records_what_a_path_walks(tmp_path: Path) -> None:
     attendance = compile_project(_project(tmp_path)).entity("demo.Attendance")
 
-    marked = attendance.field("course_type_name").metadata["reference_path"]
-    assert [tuple(hop) for hop in marked["hops"]] == [
-        ("course", "demo.Course"),
-        ("course_type", "demo.CourseType"),
+    marked = attendance.field("course_type_name").metadata["queryable"]
+    assert [
+        ([tuple(hop) for hop in hops], field) for hops, field in marked["reads"]
+    ] == [
+        ([("course", "demo.Course"), ("course_type", "demo.CourseType")], "name")
     ]
-    assert marked["entity"] == "demo.CourseType"
-    assert marked["field"] == "name"
-    # An expression that computes is not a path, and neither is a stored field.
-    assert "reference_path" not in attendance.field("double_fee").metadata
-    assert "reference_path" not in attendance.field("note").metadata
+    assert marked["computes"] == ()
+    # An expression over the row's own columns walks nowhere, and a stored
+    # field needs no marker at all.
+    assert attendance.field("double_fee").metadata["queryable"]["reads"] == ()
+    assert "queryable" not in attendance.field("note").metadata
 
 
 def test_a_single_record_walks_its_own_path(runtime: Runtime) -> None:
@@ -643,9 +648,9 @@ def test_the_manifest_offers_a_path_only_to_a_reader_who_may_ask(
     assert "participant_name" in operator["sortable_fields"]
     assert "course_type_name" in operator["sortable_fields"]
     assert "course_type_name" in operator["filterable_fields"]
-    # Computed but not a path: still nothing a query can ask about.
-    assert "double_fee" not in operator["sortable_fields"]
-    assert "double_fee" not in operator["filterable_fields"]
+    # Not a path, and askable all the same: one value from one row.
+    assert "double_fee" in operator["sortable_fields"]
+    assert "double_fee" in operator["filterable_fields"]
 
     outsider = _browse(_api_app(tmp_path, role="outsider"))
     assert "participant_name" not in outsider["sortable_fields"]

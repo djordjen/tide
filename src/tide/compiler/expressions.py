@@ -120,6 +120,46 @@ def validate_expression(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ScalarShape:
+    """What a query would have to compute to answer for an expression.
+
+    ``refusal`` is why it cannot -- the expression is a value on a record
+    in hand and nothing else -- or None. ``dependencies`` are the field
+    paths it reads, as the validator names them.
+    """
+
+    refusal: str | None
+    dependencies: tuple[str, ...]
+
+
+def scalar_shape(
+    expression: str,
+    *,
+    entity: EntitySource,
+    entities: Mapping[str, EntitySource],
+) -> ScalarShape:
+    """Say whether an expression is one value computed from one row.
+
+    A database can compute such a value where the rows are read -- its own
+    columns, a walk through references, arithmetic, the scalar functions --
+    and so can order by it and compare it. What it cannot be asked for
+    here is anything read from a collection, text joined with ``+`` (an
+    addition to one database and a conversion error to another), or the
+    several-argument ``min`` and ``max``.
+    """
+
+    tree, _, syntax_issue = _parse(expression)
+    if syntax_issue or tree is None:
+        return ScalarShape("it does not parse", ())
+    probe = _ScalarProbe(entity=entity, entities=entities)
+    probe.visit(tree)
+    refusal = probe.refusal
+    if refusal is None and probe.issues:
+        refusal = "it does not validate"
+    return ScalarShape(refusal, tuple(sorted(probe.dependencies)))
+
+
 def evaluate_expression(
     expression: str,
     values: Mapping[str, Any],
@@ -435,6 +475,48 @@ class _ExpressionValidator(ast.NodeVisitor):
         elif types[0].startswith("collection["):
             self._refuse("is_empty reads one value; a collection is counted with count(...)")
         return "boolean"
+
+
+class _ScalarProbe(_ExpressionValidator):
+    """The validator, noting the first thing a query could not compute."""
+
+    def __init__(
+        self,
+        *,
+        entity: EntitySource,
+        entities: Mapping[str, EntitySource],
+    ) -> None:
+        super().__init__(
+            entity=entity, entities=entities, parameters={}, globals_={}
+        )
+        self.refusal: str | None = None
+
+    def _note(self, reason: str) -> None:
+        if self.refusal is None:
+            self.refusal = reason
+
+    def visit_Name(self, node: ast.Name) -> str:
+        value_type = super().visit_Name(node)
+        if value_type.startswith("collection["):
+            self._note("it reads a collection")
+        return value_type
+
+    def visit_Attribute(self, node: ast.Attribute) -> str:
+        value_type = super().visit_Attribute(node)
+        if value_type.startswith("collection["):
+            self._note("it reads a collection")
+        return value_type
+
+    def visit_BinOp(self, node: ast.BinOp) -> str:
+        value_type = super().visit_BinOp(node)
+        if value_type == "string":
+            self._note("it joins text with '+'; concat joins text everywhere")
+        return value_type
+
+    def visit_Call(self, node: ast.Call) -> str:
+        if isinstance(node.func, ast.Name) and node.func.id in {"min", "max"}:
+            self._note(f"it calls {node.func.id}")
+        return super().visit_Call(node)
 
 
 class _Evaluator(ast.NodeVisitor):
