@@ -56,6 +56,19 @@ INVOICE_REPORT = "reports/sales/invoice.yaml"
             ("fields", "description", "immutable_when"),
         ),
         (
+            "stored calculated field",
+            INVOICE,
+            "  lines:\n",
+            "  customer_invoices:\n"
+            "    type: integer\n"
+            "    computed:\n"
+            '      expression: "count(customer.invoices)"\n'
+            "      materialization: stored\n"
+            "\n"
+            "  lines:\n",
+            ("fields", "customer_invoices", "computed", "expression"),
+        ),
+        (
             "report expression",
             INVOICE_REPORT,
             "    - expression: \"'Page ' + page_number\"\n",

@@ -9,6 +9,7 @@ from typing import Callable, Iterator
 import pytest
 from sqlalchemy import event
 
+from invoicing_variants import rewritten_project
 from tide import compile_project
 from tide.compiler.normalized import ApplicationModel, deep_thaw, immutable_mapping
 from tide.data import InMemoryRepository, QuerySpec, SQLAlchemyRepository, SortField
@@ -309,12 +310,39 @@ def test_relationship_item_limit_fails_instead_of_truncating(
 
 def test_relationship_depth_limit_fails_instead_of_returning_partial_data(
     runtime_factory: tuple[str, RuntimeFactory],
+    tmp_path: Path,
 ) -> None:
+    """A customer read used to load its invoices and their lines, two
+    levels down. The invoices are associated now, so only a rule that
+    counts them reaches that far -- here a calculated field -- and the
+    limit still refuses the read rather than answer on partial rows."""
+
     _adapter, create = runtime_factory
-    records, _repository = create(
+    plain, _repository = create(
         compile_project(INVOICING),
         relationship_max_depth=1,
     )
+    counted = rewritten_project(
+        tmp_path,
+        (
+            (
+                "models/crm/customer.yaml",
+                "  invoices:\n",
+                "  line_count:\n"
+                "    type: integer\n"
+                "    computed:\n"
+                '      expression: "count(invoices.lines)"\n'
+                "      materialization: virtual\n"
+                "\n"
+                "  invoices:\n",
+            ),
+        ),
+    )
+    records, _repository = create(
+        compile_project(counted),
+        relationship_max_depth=1,
+    )
 
+    assert "invoices" not in plain.get("crm.Customer", 1, context())
     with pytest.raises(RelationshipExpansionLimit, match="depth"):
         records.get("crm.Customer", 1, context())

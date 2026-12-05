@@ -219,6 +219,26 @@ def field_is_writable(field: NormalizedField, mode: str) -> bool:
     return True
 
 
+def collection_is_owned(field: NormalizedField) -> bool:
+    """Return whether a collection's rows are part of its record (D1).
+
+    A collection that declares ``cascade`` owns its rows: they are edited,
+    validated, duplicated and audited with the record. Every other
+    collection is associated -- rows of another entity that point back --
+    and is read as a list of that entity, never held in the record.
+    """
+
+    return field.metadata["type"] == "collection" and bool(
+        field.metadata.get("cascade")
+    )
+
+
+def collection_is_associated(field: NormalizedField) -> bool:
+    """Return whether a collection is a list of rows that point back (D1)."""
+
+    return field.metadata["type"] == "collection" and not collection_is_owned(field)
+
+
 def line_field_is_editable(field: NormalizedField, *, inverse: str | None) -> bool:
     """Return whether a line of an owned collection offers an editor for a field.
 

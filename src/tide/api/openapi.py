@@ -21,7 +21,12 @@ from pydantic.json_schema import models_json_schema
 
 from tide.labels import humanize as _humanize
 from tide.temporal import parse_duration
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_associated,
+)
 from tide.model.source import TideEmphasis, TideSummaryFunction
 
 OPENAPI_VERSION = "3.1.0"
@@ -273,6 +278,9 @@ def _build_record_models(
         fields: dict[str, tuple[Any, Any]] = {}
         used_names: set[str] = set()
         for index, (field_name, field) in enumerate(entity.fields.items()):
+            if collection_is_associated(field):
+                # Not part of the record: read as a page of its own entity.
+                continue
             internal_name = _model_field_name(field_name, index, used_names)
             used_names.add(internal_name)
             annotation = _field_annotation(model, field, component_names) | None

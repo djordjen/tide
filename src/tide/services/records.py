@@ -22,6 +22,8 @@ from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedEntity,
     NormalizedField,
+    collection_is_associated,
+    collection_is_owned,
     field_is_writable,
 )
 from tide.data.repository import (
@@ -231,8 +233,11 @@ class RecordsService:
         defaults: dict[str, Any] = {}
         for field_name, field in entity.fields.items():
             metadata = field.metadata
-            if field.target_entity and metadata["type"] == "collection":
-                defaults[field_name] = []
+            if metadata["type"] == "collection":
+                # A new record owns no rows yet; rows that will point at it
+                # are not part of it at all.
+                if field.target_entity and collection_is_owned(field):
+                    defaults[field_name] = []
             elif metadata.get("default_factory") == "today":
                 defaults[field_name] = date.today()
             elif "default" in metadata:
@@ -253,8 +258,11 @@ class RecordsService:
         entity = self.model.entity(entity_name)
         self.security.authorize_entity(entity, "read", context)
         self.security.authorize_entity(entity, "update", context)
-        values = self._load_authorized(
-            entity_name, identity, context, operations=("read", "update")
+        values = self._record_only(
+            entity,
+            self._load_authorized(
+                entity_name, identity, context, operations=("read", "update")
+            ),
         )
         version_field = _version_field(entity)
         return RecordSession(
@@ -270,8 +278,11 @@ class RecordsService:
 
         entity = self.model.entity(entity_name)
         self.security.authorize_entity(entity, "read", context)
-        values = self._load_authorized(
-            entity_name, identity, context, operations=("read",)
+        values = self._record_only(
+            entity,
+            self._load_authorized(
+                entity_name, identity, context, operations=("read",)
+            ),
         )
         version_field = _version_field(entity)
         return RecordSession(
@@ -395,6 +406,9 @@ class RecordsService:
                 criteria_parameters=self.security.policy_parameters(context),
                 references=_delete_references(self.model),
                 collections=_delete_collections(self.model),
+                relationships=self._relationship_plan(
+                    entity_name, context, operations=("delete",)
+                ),
                 on_deleted=lambda connection, removed: self._audit_removals(
                     entity,
                     identity,
@@ -907,6 +921,89 @@ class RecordsService:
                 raise
         return values
 
+    def _record_only(
+        self, entity: NormalizedEntity, values: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """``values`` as the record holds it: without associated rows.
+
+        A read loads an associated collection only for a rule that counts
+        it; the record itself is what it owns. Owned rows are records too,
+        so they are walked.
+        """
+
+        result: dict[str, Any] = {}
+        for name, value in values.items():
+            field = entity.fields.get(name)
+            if field is not None and collection_is_associated(field):
+                continue
+            if (
+                field is not None
+                and field.target_entity
+                and collection_is_owned(field)
+                and isinstance(value, list)
+            ):
+                target = self.model.entity(field.target_entity)
+                value = [
+                    self._record_only(target, item) if isinstance(item, Mapping) else item
+                    for item in value
+                ]
+            result[name] = value
+        return result
+
+    def _with_associated_rows(
+        self,
+        entity: NormalizedEntity,
+        identity: Any,
+        values: Mapping[str, Any],
+        context: RequestContext,
+        *,
+        operations: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """``values`` plus the associated rows these operations' rules read.
+
+        Interim, until the repository answers such a rule itself (D2): a
+        record no longer holds them, so a row policy re-checked on the
+        record in hand -- or a calculated field shown with a commit's
+        answer -- has them read again. Nothing is read unless a declared
+        rule needs them.
+        """
+
+        plan = self._relationship_plan(entity.name, context, operations=operations)
+        if not any(load.inverse is not None for load in plan.loads):
+            return dict(values)
+        loaded = self.repository.get(entity.name, identity, relationships=plan)
+        return self._graft_associated(entity, values, loaded)
+
+    def _graft_associated(
+        self,
+        entity: NormalizedEntity,
+        values: Mapping[str, Any],
+        loaded: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        result = dict(values)
+        for name, field in entity.fields.items():
+            if collection_is_associated(field):
+                if name in loaded:
+                    result[name] = loaded[name]
+                continue
+            items = values.get(name)
+            if not (field.target_entity and isinstance(items, list)):
+                continue
+            target = self.model.entity(field.target_entity)
+            key = _primary_key(target)
+            fresh = {
+                item.get(key): item
+                for item in loaded.get(name) or ()
+                if isinstance(item, Mapping)
+            }
+            result[name] = [
+                self._graft_associated(target, item, fresh.get(item.get(key), {}))
+                if isinstance(item, Mapping)
+                else item
+                for item in items
+            ]
+        return result
+
     def _raise_if_soft_deleted(self, entity_name: str, identity: Any) -> None:
         """Answer "gone" for a deleted row a policy just refused.
 
@@ -1350,6 +1447,8 @@ class RecordsService:
                 "collection",
             }:
                 continue
+            if collection_is_associated(field):
+                continue
             if not self.security.can_read_field(entity_name, field_name, context):
                 continue
             target = self.model.entity(field.target_entity)
@@ -1431,7 +1530,13 @@ class RecordsService:
                 "read",
                 self._policy_values(
                     entity.name,
-                    session.original,
+                    self._with_associated_rows(
+                        entity,
+                        session.identity,
+                        session.original,
+                        context,
+                        operations=("read",),
+                    ),
                     "read",
                     context,
                 ),
@@ -1443,7 +1548,13 @@ class RecordsService:
                 "update",
                 self._policy_values(
                     entity.name,
-                    session.original,
+                    self._with_associated_rows(
+                        entity,
+                        session.identity,
+                        session.original,
+                        context,
+                        operations=("update",),
+                    ),
                     "update",
                     context,
                 ),
@@ -1519,6 +1630,13 @@ class RecordsService:
                 criteria_parameters=self.security.policy_parameters(context),
                 references=_delete_references(self.model),
                 collections=_delete_collections(self.model),
+                relationships=(
+                    None
+                    if session.is_new
+                    else self._relationship_plan(
+                        entity.name, context, operations=(write_operation,)
+                    )
+                ),
                 on_written=lambda connection, written: self._record_audit(
                     entity,
                     (
@@ -1566,9 +1684,20 @@ class RecordsService:
             stored.get(version_field) if version_field is not None else None
         )
         session.notices = pending_notices
+        stored = self._record_only(entity, stored)
         session.mark_committed(stored)
         del original, was_new  # the audit entry was written with the record
-        return self._project(entity, stored, context)
+        return self._project(
+            entity,
+            self._with_associated_rows(
+                entity,
+                session.identity,
+                stored,
+                context,
+                operations=("read",),
+            ),
+            context,
+        )
 
     def _record_audit(
         self,
@@ -2378,42 +2507,84 @@ class RecordsService:
         """
 
         loads: dict[tuple[str, str], RelationshipLoad] = {}
-        visited: set[tuple[str, tuple[str, ...]]] = set()
-        declared_edges = _criteria_collection_edges(self.model, entity_name, criteria)
+        visited: set[tuple[str, tuple[str, ...], bool]] = set()
+        # Every (entity, collection) a rule on the way down passes through.
+        # A path is rooted where its rule is declared but may reach several
+        # levels, so the edges gather across the whole walk rather than per
+        # entity -- `count(invoices.lines)` on a customer needs the lines of
+        # rows that are loaded only for it.
+        required = set(_criteria_collection_edges(self.model, entity_name, criteria))
         declared_walks = _criteria_reference_walks(self.model, entity_name, criteria)
 
-        def visit(current_name: str, policy_operations: tuple[str, ...]) -> None:
-            visit_key = current_name, policy_operations
+        def visit(
+            current_name: str, policy_operations: tuple[str, ...], shown: bool
+        ) -> None:
+            visit_key = current_name, policy_operations, shown
             if visit_key in visited:
                 return
             visited.add(visit_key)
             current = self.model.entity(current_name)
-            required = declared_edges | _policy_collection_edges(
-                self.model,
-                self.security,
-                current_name,
-                policy_operations,
+            required.update(
+                _policy_collection_edges(
+                    self.model,
+                    self.security,
+                    current_name,
+                    policy_operations,
+                )
             )
+            if shown:
+                # A shown record's virtual calculated fields are worked out
+                # from the rows in hand, however far down they count.
+                required.update(_virtual_collection_edges(self.model, current))
             for field_name, field in current.fields.items():
                 if field.metadata["type"] != "collection" or not field.target_entity:
                     continue
                 target = self.model.entity(field.target_entity)
-                visible = self.security.can_read_field(
-                    current_name,
-                    field_name,
-                    context,
-                ) and self.security.can_access_entity(target, "read", context)
-                if not visible and (current_name, field_name) not in required:
+                needed = (current_name, field_name) in required
+                if collection_is_owned(field):
+                    visible = (
+                        shown
+                        and self.security.can_read_field(
+                            current_name,
+                            field_name,
+                            context,
+                        )
+                        and self.security.can_access_entity(target, "read", context)
+                    )
+                    if not visible and not needed:
+                        continue
+                    loads[(current_name, field_name)] = RelationshipLoad(
+                        source_entity=current_name,
+                        field=field_name,
+                        target_entity=target.name,
+                        order_by=field.metadata.get("order_by"),
+                    )
+                    visit(target.name, ("read",), visible)
+                    continue
+                # Associated rows are never shown as part of a record, so
+                # they are read only for a rule that counts them -- a row
+                # policy, a named criterion, a virtual calculated field.
+                # Interim until the database answers those (phase 3).
+                if not needed:
                     continue
                 loads[(current_name, field_name)] = RelationshipLoad(
                     source_entity=current_name,
                     field=field_name,
                     target_entity=target.name,
                     order_by=field.metadata.get("order_by"),
+                    inverse=str(field.metadata.get("inverse") or "") or None,
+                    source_key=_primary_key(current),
                 )
-                visit(target.name, ("read",))
+                visit(target.name, ("read",), False)
 
-        visit(entity_name, operations)
+        # A rule declared further down can name an edge of an entity the
+        # walk has already passed; walk again until nothing new is loaded.
+        while True:
+            before = set(loads)
+            visited.clear()
+            visit(entity_name, operations, True)
+            if set(loads) == before:
+                break
         entity_criteria = tuple(
             (candidate, read_criteria)
             for candidate in self.model.entities
@@ -2469,6 +2640,11 @@ class RecordsService:
                     values[field_name] = None
         result: dict[str, Any] = {}
         for field_name, field in entity.fields.items():
+            if collection_is_associated(field):
+                # Not part of the record (D4): absent, not empty -- an empty
+                # list would claim there are no rows. The calculated fields
+                # above have already read it, if a rule needed it loaded.
+                continue
             if field_name in withheld or not self.security.can_read_field(
                 entity.name, field_name, context
             ):
@@ -2669,7 +2845,9 @@ def _audit_changes(
     changes: list[AuditFieldChange] = []
     for field_name, field in entity.fields.items():
         capture = str(field.metadata.get("audit", "changes"))
-        if capture == "none":
+        if capture == "none" or collection_is_associated(field):
+            # Rows that point at a record are not part of it: they are
+            # audited as records of their own entity.
             continue
         before_present = (
             operation is not RecordAuditOperation.CREATE and field_name in before
@@ -2826,6 +3004,25 @@ def _expression_paths(expression: str) -> tuple[tuple[str, ...], ...]:
             for path in collector.paths
             if not path[0].startswith("__tide_parameter_")
         )
+    )
+
+
+def _virtual_collection_edges(
+    model: ApplicationModel, entity: NormalizedEntity
+) -> set[tuple[str, str]]:
+    """Every (entity, collection) this entity's virtual calculated fields
+    pass through, however many levels down."""
+
+    return _criteria_collection_edges(
+        model,
+        entity.name,
+        [
+            dependency
+            for field in entity.fields.values()
+            if (field.metadata.get("computed") or {}).get("materialization")
+            == "virtual"
+            for dependency in field.dependencies
+        ],
     )
 
 

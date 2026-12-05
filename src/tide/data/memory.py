@@ -201,10 +201,13 @@ class InMemoryRepository:
 
         records = self.all(entity)
         if relationships is not None:
-            records = [
-                _apply_relationship_plan(entity, record, relationships, depth=0)
-                for record in records
-            ]
+            with self._lock:
+                records = [
+                    _apply_relationship_plan(
+                        entity, record, relationships, depth=0, stored=self._records
+                    )
+                    for record in records
+                ]
         if relationships is not None and relationships.calculated:
             # Calculated fields are worked out onto each row before any
             # criterion, filter, sort or boundary reads them, so every
@@ -387,6 +390,7 @@ class InMemoryRepository:
                     result,
                     relationships,
                     depth=0,
+                    stored=self._records,
                 )
             if not all(
                 bool(evaluate_expression(criteria, result, parameters=criteria_parameters))
@@ -515,6 +519,7 @@ class InMemoryRepository:
         references: tuple[DeleteReference, ...] = (),
         collections: tuple[DeleteCollection, ...] = (),
         on_written: OnWritten | None = None,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             bucket = self._records.setdefault(entity, {})
@@ -534,9 +539,8 @@ class InMemoryRepository:
                 current = bucket.get(identity)
                 if current is None:
                     raise NotFoundError(f"{entity} {identity!r} was not found")
-                if not all(
-                    bool(evaluate_expression(criteria, current, parameters=criteria_parameters))
-                    for criteria in row_criteria
+                if not self._satisfies(
+                    entity, current, row_criteria, criteria_parameters, relationships
                 ):
                     raise RowPolicyMismatch
                 actual_version = current.get(version_field) if version_field else None
@@ -577,6 +581,7 @@ class InMemoryRepository:
         collections: tuple[DeleteCollection, ...] = (),
         on_deleted: OnDeleted | None = None,
         soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> tuple[DeletedRecord, ...]:
         with self._lock:
             current = next(
@@ -589,9 +594,8 @@ class InMemoryRepository:
             )
             if current is None:
                 raise NotFoundError(f"{entity} {identity!r} was not found")
-            if not all(
-                bool(evaluate_expression(criteria, current, parameters=criteria_parameters))
-                for criteria in row_criteria
+            if not self._satisfies(
+                entity, current, row_criteria, criteria_parameters, relationships
             ):
                 raise RowPolicyMismatch
             actual_version = current.get(version_field) if version_field else None
@@ -621,6 +625,37 @@ class InMemoryRepository:
                 self._records = snapshot
                 raise
             return removed
+
+    def _satisfies(
+        self,
+        entity: str,
+        current: dict[str, Any],
+        row_criteria: tuple[str, ...],
+        criteria_parameters: Mapping[str, Any],
+        relationships: RelationshipLoadPlan | None,
+    ) -> bool:
+        """Whether the stored row a write or delete targets meets its criteria.
+
+        A criterion may count rows the stored row does not hold -- an
+        associated collection lives in its own entity here -- or walk a
+        reference; the plan says which, the same way a read is told.
+        """
+
+        subject: dict[str, Any] = current
+        if relationships is not None:
+            subject = _apply_relationship_plan(
+                entity, current, relationships, depth=0, stored=self._records
+            )
+            if relationships.criteria_paths:
+                subject = self._criteria_subject(subject, relationships)
+        return all(
+            bool(
+                evaluate_expression(
+                    criteria, subject, parameters=criteria_parameters
+                )
+            )
+            for criteria in row_criteria
+        )
 
     def _delete_entity(
         self,
@@ -828,13 +863,25 @@ def _apply_relationship_plan(
     plan: RelationshipLoadPlan,
     *,
     depth: int,
+    stored: Mapping[str, Mapping[Any, Mapping[str, Any]]],
 ) -> dict[str, Any]:
     result = deepcopy(record)
     for load in plan.loads:
         if load.source_entity != entity:
             continue
         relationship = f"{entity}.{load.field}"
-        source_items = result.get(load.field) or []
+        if load.inverse is not None and load.source_key is not None:
+            # An associated collection is not kept inside its parent the way
+            # owned rows are: its rows are the target's own, found by the
+            # reference that points back -- what the SQL adapter reads too.
+            owner = result.get(load.source_key)
+            source_items: Any = [
+                row
+                for row in stored.get(load.target_entity, {}).values()
+                if owner is not None and row.get(load.inverse) == owner
+            ]
+        else:
+            source_items = result.get(load.field) or []
         if not isinstance(source_items, (list, tuple)):
             raise ValueError(f"relationship {relationship!r} is not a collection")
         if not all(isinstance(item, Mapping) for item in source_items):
@@ -863,6 +910,7 @@ def _apply_relationship_plan(
                 item,
                 plan,
                 depth=depth + 1,
+                stored=stored,
             )
             for item in items
         ]

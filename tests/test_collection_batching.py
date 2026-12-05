@@ -181,38 +181,48 @@ def test_an_invoice_page_reads_its_lines_in_one_statement(
         ]
 
 
-def test_a_customer_page_reads_invoices_and_their_lines_once_each(
+def test_a_customer_page_reads_no_invoices_and_no_lines(
     repository: SQLAlchemyRepository,
 ) -> None:
+    # `invoices` is associated (no `cascade`): not part of a customer,
+    # so a customer page reads none of them -- nor their lines.
     seed_invoices(repository)
     records = RecordsService(repository.model, repository)
     statements = capture(repository)
 
     listed = page(records, "crm.Customer")
 
-    assert statements.count(INVOICE_ROWS) == 1
-    assert statements.count(LINES) == 1
+    assert statements.count(INVOICE_ROWS) == 0
+    assert statements.count(LINES) == 0
     assert [record["id"] for record in listed] == list(range(1, CUSTOMERS + 1))
-    for record in listed:
-        invoices = record["invoices"]
-        assert isinstance(invoices, list)
-        # `invoices` declares no order_by: the primary key decides.
-        assert [item["id"] for item in invoices] == [
-            invoice_id
-            for invoice_id in range(1, INVOICES + 1)
-            if customer_of(invoice_id) == record["id"]
-        ]
-        assert all(len(item["lines"]) == 2 for item in invoices)
+    assert all("invoices" not in record for record in listed)
 
 
 def test_children_still_leave_out_their_reference_to_the_parent(
     repository: SQLAlchemyRepository,
 ) -> None:
-    # The repository's contract, two levels down; the service then projects
-    # every declared field, so a record read through it shows the key empty.
+    # The repository's contract, two levels down, through a plan that names
+    # the associated collection -- the only way it is read now. The service
+    # then projects every declared field, so a record read through it
+    # shows the key empty.
     seed_invoices(repository)
+    plan = RelationshipLoadPlan(
+        loads=(
+            RelationshipLoad(
+                "crm.Customer",
+                "invoices",
+                "sales.Invoice",
+                inverse="customer",
+                source_key="id",
+            ),
+            RelationshipLoad(
+                "sales.Invoice", "lines", "sales.InvoiceLine", "line_number"
+            ),
+        ),
+    )
 
-    customer = repository.get("crm.Customer", 1)
+    customer = repository.get("crm.Customer", 1, relationships=plan)
+    assert "invoices" not in repository.get("crm.Customer", 1)
 
     invoices = customer["invoices"]
     assert [item["id"] for item in invoices] == [3, 6, 9, 12, 15, 18, 21, 24]

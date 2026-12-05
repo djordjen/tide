@@ -8,7 +8,12 @@ from uuid import UUID
 
 from tide.runtime.errors import QueryFieldError
 from tide.api.contracts import TideAuditEvent, TideAuditFieldChange
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_associated,
+)
 from tide.security import PROTECTED
 from tide.temporal import parse_duration, parse_time
 from tide.services.remote_files import is_remote_file, remote_file_projection
@@ -46,6 +51,9 @@ def wire_record(
     protected: list[str] = []
     references: dict[str, str] = {}
     for field_name, field in entity.fields.items():
+        if collection_is_associated(field):
+            # Not part of the record (D4): read as a list of its own.
+            continue
         value = values.get(field_name)
         if value is PROTECTED:
             result[field_name] = None

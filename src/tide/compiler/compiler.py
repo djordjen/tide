@@ -1699,16 +1699,36 @@ def _validate_entities(
                 )
 
             if field.computed:
-                result = _validate_expression_at(
-                    field.computed.expression,
-                    entity,
-                    entities,
-                    document,
-                    (*field_path, "computed", "expression"),
-                    diagnostics,
+                computed_options: dict[str, Any] = {
                     # A remote file's derived value is its key: text.
-                    expected_type="string" if field.remote is not None else field.type,
-                )
+                    "expected_type": (
+                        "string" if field.remote is not None else field.type
+                    ),
+                }
+                if field.computed.materialization == "virtual":
+                    result = _validate_expression_at(
+                        field.computed.expression,
+                        entity,
+                        entities,
+                        document,
+                        (*field_path, "computed", "expression"),
+                        diagnostics,
+                        **computed_options,
+                    )
+                else:
+                    # A stored value is worked out on the record a commit
+                    # holds, which is what it owns -- the same moment a
+                    # validation is checked.
+                    result = _validate_record_rule(
+                        "a stored calculated field",
+                        field.computed.expression,
+                        entity,
+                        entities,
+                        document,
+                        (*field_path, "computed", "expression"),
+                        diagnostics,
+                        **computed_options,
+                    )
                 dependencies[(entity_name, field_name)] = result.dependencies
             if field.immutable_when:
                 _validate_record_rule(
@@ -3627,9 +3647,9 @@ def _validate_record_rule(
 ) -> ExpressionResult:
     """Check an expression that is evaluated on a record in hand.
 
-    Validations, appearance, action guards, field locks and report items
-    all read the record's own values, so beside the ordinary checks they
-    may not reach rows the record does not hold.
+    Validations, appearance, action guards, field locks, report items and
+    stored calculated fields all read the record's own values, so beside
+    the ordinary checks they may not reach rows the record does not hold.
     """
 
     result = _validate_expression_at(

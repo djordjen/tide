@@ -8,7 +8,12 @@ from typing import Any, Mapping, Sequence
 
 from tide.api.client import TideApiClient, TideApiClientError, TideApiContractError
 from tide.api.contracts import TideSessionInfo
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_owned,
+)
 from tide.data import FilterCondition, QuerySpec, SortField
 from tide.runtime import (
     AuthorizationError,
@@ -132,8 +137,11 @@ class RemoteRecordsService:
         defaults: dict[str, Any] = {}
         for field_name, field in entity.fields.items():
             metadata = field.metadata
-            if field.target_entity and metadata["type"] == "collection":
-                defaults[field_name] = []
+            if metadata["type"] == "collection":
+                # A new record owns no rows yet; rows that will point at
+                # it are not part of it at all.
+                if field.target_entity and collection_is_owned(field):
+                    defaults[field_name] = []
             elif metadata.get("default_factory") == "today":
                 defaults[field_name] = date.today()
             elif "default" in metadata:

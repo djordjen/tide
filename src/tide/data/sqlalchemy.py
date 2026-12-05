@@ -53,7 +53,12 @@ from sqlalchemy.sql.type_api import TypeEngine
 from sqlalchemy.types import Time, TypeDecorator
 
 from tide.compiler.expressions import POLICY_PARAMETERS
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_owned,
+)
 from tide.data.repository import (
     BATCH_IDENTITY_LIMIT,
     DeleteCollection,
@@ -1033,10 +1038,13 @@ class SQLAlchemyRepository:
         references: tuple[DeleteReference, ...] = (),
         collections: tuple[DeleteCollection, ...] = (),
         on_written: OnWritten | None = None,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> dict[str, Any]:
         # Children are rows in their own table, so the database allocates their
         # keys; only the document-shaped adapter has to assign them itself.
-        del collections
+        # The criteria are answered in SQL, collections and all, so the
+        # read plan an adapter holding plain rows needs is not needed here.
+        del collections, relationships
         expected_key = _primary_key(self.model.entity(entity))
         expected_version_field = _version_field(self.model.entity(entity))
         if primary_key != expected_key or version_field != expected_version_field:
@@ -1098,8 +1106,9 @@ class SQLAlchemyRepository:
         collections: tuple[DeleteCollection, ...] = (),
         on_deleted: OnDeleted | None = None,
         soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> tuple[DeletedRecord, ...]:
-        del collections
+        del collections, relationships
         removed: list[DeletedRecord] = []
         normalized = self.model.entity(entity)
         expected_key = _primary_key(normalized)
@@ -1509,6 +1518,11 @@ class SQLAlchemyRepository:
         level, so nested collections batch the same way. ``records`` are
         stored values keyed by field name; they are filled in place and
         returned.
+
+        Without a plan a record gets what it owns. An associated collection
+        is not part of the record, so it is read only when the plan names
+        it, and is otherwise absent rather than an empty list that would
+        claim there are no rows.
         """
 
         if not records:
@@ -1523,6 +1537,8 @@ class SQLAlchemyRepository:
                 if relationships is not None
                 else None
             )
+            if load is None and not collection_is_owned(field):
+                continue
             if (relationships is not None and load is None) or not field.metadata.get(
                 "inverse"
             ):

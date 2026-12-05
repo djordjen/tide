@@ -596,6 +596,14 @@ def test_a_runnable_proposal_opens_in_the_tui_over_real_rows(
     repository.dispose()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "an associated collection left the record (phase 2, task 2); its "
+        "rows come back through the related edge and the TUI related pane "
+        "(tasks 3 and 6), which must make this pass again"
+    ),
+)
 def test_a_synthesized_collection_renders_inside_the_record_it_belongs_to(
     legacy_url: str, tmp_path: Path
 ) -> None:

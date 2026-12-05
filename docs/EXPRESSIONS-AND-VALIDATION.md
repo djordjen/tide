@@ -338,12 +338,14 @@ the invoice and are in hand whenever it is. Any other collection is
 associated: `Customer.invoices` is a list of invoices that point at the
 customer, read through its own query, and never held in the customer's
 record. A validation, an appearance rule, an action's `enabled_when` or
-`visible_when`, an `immutable_when` and a report item are all evaluated on
-the record in hand, where those rows never are, so the compiler refuses one
+`visible_when`, an `immutable_when`, a report item and a stored calculated
+field are all evaluated on the record in hand, where those rows never are,
+so the compiler refuses one
 that reads `invoices` -- directly or through a reference, as in
 `count(customer.invoices)` on an invoice (`TIDE309`). Rules answered where
 the rows are read may: a named filter, a row policy and a `lookup_filter`
-count an associated collection in the query itself.
+count an associated collection in the query itself, and a virtual
+calculated field has the rows read for it.
 
 **A missing value** answers as it does [everywhere](#missing-values):
 `iif(amount >= 1000, 'large', 'small')` over a row with no amount is

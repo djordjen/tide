@@ -9,6 +9,7 @@ import shutil
 import threading
 from typing import Any
 
+import pytest
 from rich.text import Text
 from sqlalchemy import create_engine, inspect
 from textual.pilot import Pilot
@@ -140,6 +141,14 @@ TWO_COLLECTION_PROJECT: dict[str, str] = {
 }
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "an associated collection left the record (phase 2, task 2); its "
+        "rows come back through the related edge and the TUI related pane "
+        "(tasks 3 and 6), which must make this pass again"
+    ),
+)
 def test_textual_form_with_two_collections_renders_both(
     tmp_path: Path,
 ) -> None:

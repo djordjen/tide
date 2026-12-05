@@ -31,7 +31,12 @@ from tide.api.contracts import (
 )
 from tide.services.records import DistinctValues
 from tide.api.openapi import DEFAULT_BASE_PATH, REST_OPERATIONS, rest_exposures
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_associated,
+)
 from tide.data import FilterCondition, QuerySpec, SummaryRequest
 from tide.temporal import format_duration, parse_duration, parse_time
 from tide.runtime import TideRuntimeError
@@ -1127,6 +1132,9 @@ def _decode_record(
                 )
     result: dict[str, Any] = {}
     for field_name, field in entity.fields.items():
+        if collection_is_associated(field):
+            # Not part of the record, so never expected in one.
+            continue
         if field_name not in raw:
             raise TideApiContractError(
                 f"{entity.name} response omitted field {field_name!r}"

@@ -85,11 +85,12 @@ The v0.1 compiler checks:
   (`TIDE297`);
 - a rule checked on a record in hand -- a validation's `when` or `assert`,
   an appearance rule's `when`, an action's `enabled_when` or
-  `visible_when`, an `immutable_when`, a report item's `expression` -- reads
-  no associated collection (one without `cascade`), however it reaches it:
-  those rows are a list of another entity, not part of the record
-  (`TIDE309`). A named filter, a row policy, a `lookup_filter` and a
-  calculated field may still read one;
+  `visible_when`, an `immutable_when`, a report item's `expression`, a
+  stored calculated field's `expression` -- reads no associated
+  collection (one without `cascade`), however it reaches it: those rows
+  are a list of another entity, not part of the record, and are absent
+  from it on every surface (`TIDE309`). A named filter, a row policy, a
+  `lookup_filter` and a virtual calculated field may still read one;
 - a remote file field: `key` names stored text fields of the same entity,
   `size` a stored whole number, `filename` a text field (`TIDE298`), and it
   declares nothing an upload would read (`TIDE299`);

@@ -87,6 +87,14 @@ class RelationshipLoad:
     field: str
     target_entity: str
     order_by: str | None = None
+    # Set only for an associated collection (one without `cascade`), which
+    # is loaded only when a rule needs its rows: they are the target's own
+    # rows whose ``inverse`` names the source row's ``source_key``. An
+    # adapter that keeps owned rows inside their parent derives these
+    # instead of reading the parent; a SQL adapter reads both kinds from
+    # the target table either way.
+    inverse: str | None = None
+    source_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -585,6 +593,7 @@ class Repository(Protocol):
         references: tuple[DeleteReference, ...] = (),
         collections: tuple[DeleteCollection, ...] = (),
         on_written: OnWritten | None = None,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> dict[str, Any]: ...
 
     def delete(
@@ -601,4 +610,5 @@ class Repository(Protocol):
         collections: tuple[DeleteCollection, ...] = (),
         on_deleted: OnDeleted | None = None,
         soft_delete: Mapping[str, SoftDeleteMarker] = NO_SOFT_DELETES,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> tuple[DeletedRecord, ...]: ...
