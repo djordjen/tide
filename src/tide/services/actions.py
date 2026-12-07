@@ -164,7 +164,12 @@ class ActionService:
                 if condition:
                     try:
                         enabled = bool(
-                            evaluate_expression(condition, session.values)
+                            evaluate_expression(
+                                condition,
+                                self.records.rule_values(
+                                    entity_name, session.values, context
+                                ),
+                            )
                         )
                     except EVALUATION_ERRORS as error:
                         # `action_state` withholds the button for this record;

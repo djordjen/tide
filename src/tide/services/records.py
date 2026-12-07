@@ -207,6 +207,7 @@ class RecordsService:
         self.relationship_max_depth = relationship_max_depth
         self.relationship_max_items = relationship_max_items
         self._calculated_cache: dict[str, tuple[CalculatedField, ...]] = {}
+        self._rule_calculation_cache: dict[str, frozenset[str]] = {}
         self.audit_store = audit_store or InMemoryActionExecutionStore()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._event_id_factory = event_id_factory or (lambda: str(uuid4()))
@@ -1657,7 +1658,9 @@ class RecordsService:
         if derived_issues:
             raise ValidationFailed(derived_issues)
         issues = [
-            *self._validate_entity(entity.name, values),
+            *self._validate_entity(
+                entity.name, self.rule_values(entity.name, values, context)
+            ),
             *self._reference_filter_issues(entity, session, values),
             *self._attachment_issues(entity, session, values, context),
         ]
@@ -1853,12 +1856,18 @@ class RecordsService:
             raise ValidationFailed(
                 [ValidationIssue("unknown_field", f"unknown field {name!r}", (name,)) for name in sorted(unknown)]
             )
+        # The record as it was, with what its rules may read worked out.
+        original = (
+            session.original
+            if session.is_new
+            else self.rule_values(entity.name, session.original, context)
+        )
         # One resolution of the entity's appearance rules for the whole write,
         # so a rule that disables a field is refused here rather than only
         # withheld by whichever renderer happened to ask.
         appearance = record_appearance(
             entity.metadata.get("appearance") or (),
-            session.original,
+            original,
         )
         for field_name in session.changed_fields:
             self._enforce_field_write(entity, field_name, context, source)
@@ -1871,7 +1880,7 @@ class RecordsService:
             if not immutable_when:
                 continue
             try:
-                locked = bool(evaluate_expression(immutable_when, session.original))
+                locked = bool(evaluate_expression(immutable_when, original))
             except EVALUATION_ERRORS as error:
                 # The same fallback `field_is_immutable` promised the renderer:
                 # a condition this record's values defeat withholds the edit.
@@ -2258,6 +2267,10 @@ class RecordsService:
             if field_name in skip_fields:
                 continue
             metadata = field.metadata
+            if (metadata.get("computed") or {}).get("materialization") == "virtual":
+                # Worked out, never entered: a value a rule below may read,
+                # not an input to check.
+                continue
             if metadata.get("concurrency_token"):
                 # The write assigns the token itself: a NULL one TIDE did
                 # not write is healed by the commit, so validating its
@@ -2494,6 +2507,9 @@ class RecordsService:
         entity: NormalizedEntity,
         records: Sequence[Mapping[str, Any]],
         context: RequestContext,
+        *,
+        masked: bool = True,
+        only: frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Work out every queryable calculated field for ``records``.
 
@@ -2508,12 +2524,17 @@ class RecordsService:
         """
 
         fields = self._calculated_fields(entity)
+        if only is not None:
+            fields = tuple(field for field in fields if field.name in only)
         resolved: list[dict[str, Any]] = [{} for _ in records]
         if not fields:
             return resolved
         readable = []
         for field in fields:
-            if self.calculated_field_readable(entity.name, field.name, context):
+            # Unmasked is a rule's reading: the model's, not the reader's.
+            if not masked or self.calculated_field_readable(
+                entity.name, field.name, context
+            ):
                 readable.append(field)
                 continue
             for values in resolved:
@@ -2584,7 +2605,9 @@ class RecordsService:
 
         A field counting rows its record does not hold is answered for the
         stored row by the repository; the rest of the field, and every
-        field built from it, is then worked out on the subject as usual.
+        field built from it, is then worked out on the subject as usual. A
+        row the store does not hold -- a record being created -- holds none
+        of the rows counted, and answers as an empty list does.
         """
 
         answered = tuple(
@@ -2609,10 +2632,129 @@ class RecordsService:
             answered,
             relationships=plan,
         )
+        by_name = {field.name: field for field in plan.calculated}
         for subject in subjects:
-            found = answers.get(subject.get(key), {})
+            found = answers.get(subject.get(key))
             for name in answered:
-                subject[name] = found.get(name)
+                if found is not None:
+                    subject[name] = found.get(name)
+                    continue
+                unstored: dict[str, Any] = {
+                    collection.field: [] for collection in by_name[name].collections
+                }
+                subject[name] = calculate(by_name[name], {**subject, **unstored})
+
+    def rule_values(
+        self,
+        entity_name: str,
+        values: Mapping[str, Any],
+        context: RequestContext,
+    ) -> dict[str, Any]:
+        """``values`` with the calculated fields the entity's rules read.
+
+        A virtual calculated field has no column, so a record in hand -- a
+        session's values, its original -- holds none, and a validation, an
+        ``immutable_when``, an appearance rule or an action's condition
+        reading one saw nothing. They are worked out onto a copy as the
+        record a person reads shows them, but never withheld: a rule is the
+        model's, not the reader's. A count is the stored row's; a record
+        not yet stored holds none of the rows it counts. Owned rows get
+        the same, for their own entity's rules.
+        """
+
+        return self._with_rule_calculations(
+            self.model.entity(entity_name), [values], context
+        )[0]
+
+    def _with_rule_calculations(
+        self,
+        entity: NormalizedEntity,
+        rows: Sequence[Mapping[str, Any]],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        result = [dict(row) for row in rows]
+        needed = self._rule_calculations(entity)
+        if needed and result:
+            queryable = needed & {
+                field.name for field in self._calculated_fields(entity)
+            }
+            if queryable:
+                answers = self._calculated_values(
+                    entity, result, context, masked=False, only=queryable
+                )
+                for row, answered in zip(result, answers):
+                    row.update(answered)
+            # The rest in declaration order, as a read projects them: each
+            # may read the ones before it.
+            for row in result:
+                for name, field in entity.fields.items():
+                    if name not in needed or name in queryable:
+                        continue
+                    try:
+                        row[name] = evaluate_expression(
+                            field.metadata["computed"]["expression"], row
+                        )
+                    except EVALUATION_ERRORS:
+                        row[name] = None
+        for name, field in entity.fields.items():
+            if not (collection_is_owned(field) and field.target_entity):
+                continue
+            target = self.model.entity(field.target_entity)
+            if not self._rule_calculations(target):
+                continue
+            for row in result:
+                items = row.get(name)
+                if isinstance(items, list) and all(
+                    isinstance(item, Mapping) for item in items
+                ):
+                    row[name] = self._with_rule_calculations(target, items, context)
+        return result
+
+    def _rule_calculations(self, entity: NormalizedEntity) -> frozenset[str]:
+        """The virtual calculated fields the entity's own rules read.
+
+        Only these are worked out for a rule, so an entity whose rules read
+        none pays nothing.
+        """
+
+        cached = self._rule_calculation_cache.get(entity.name)
+        if cached is not None:
+            return cached
+        expressions = [
+            *(
+                rule.get(part)
+                for rule in entity.metadata.get("validations", ())
+                for part in ("when", "assert")
+            ),
+            *(field.metadata.get("immutable_when") for field in entity.fields.values()),
+            *(rule.get("when") for rule in entity.metadata.get("appearance") or ()),
+            *(action.get("enabled_when") for action in entity.actions.values()),
+        ]
+        virtual = {
+            name
+            for name, field in entity.fields.items()
+            if (field.metadata.get("computed") or {}).get("materialization")
+            == "virtual"
+        }
+        needed: set[str] = set()
+        pending = [
+            path[0]
+            for expression in expressions
+            if expression
+            for path in _expression_paths(str(expression))
+        ]
+        while pending:
+            name = pending.pop()
+            if name in needed or name not in virtual:
+                continue
+            needed.add(name)
+            pending.extend(
+                dependency.split(".", 1)[0]
+                for dependency in entity.fields[name].dependencies
+            )
+        result = frozenset(needed)
+        self._rule_calculation_cache[entity.name] = result
+        return result
 
     def _entity_read_criteria(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """Every entity's read criteria for this principal, as a plan carries them."""

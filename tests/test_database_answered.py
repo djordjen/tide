@@ -24,7 +24,10 @@ from tide.calculated import calculate, calculated_fields
 from tide.compiler.normalized import ApplicationModel
 from tide.data import FilterCondition, QuerySpec, SQLAlchemyRepository, SortField
 from tide.runtime import AuthorizationError, Channel, Principal, RequestContext
+from tide.runtime.application import configure_application_runtime
+from tide.runtime.errors import ImmutableFieldError, ValidationFailed
 from tide.security import PROTECTED
+from tide.services import ActionService
 
 CUSTOMER = "models/crm/customer.yaml"
 INVOICE = "models/sales/invoice.yaml"
@@ -467,3 +470,240 @@ def test_a_customer_page_reads_its_counts_not_its_invoices(tmp_path: Path) -> No
     # No statement reads an invoice row; one per read asks for the counts.
     assert not [s for s in statements if re.search(r"SALES_INVOICE\.NUMBER", s)]
     assert len([s for s in statements if "TIDE_ANSWER_" in s]) == 2
+
+
+# --- Rules checked on a record see its calculated fields ------------------
+
+INVOICE_COUNT = _customer_field("invoice_count", "count(invoices)")
+DUE_AFTER_INVOICE = (
+    INVOICE,
+    "  - id: invoice_has_lines\n",
+    "  - id: due_after_invoice\n"
+    '    assert: "due_date > invoice_date"\n'
+    "    message: An invoice falls due after it is issued.\n"
+    "\n  - id: invoice_has_lines\n",
+)
+MANY_INVOICES = (
+    CUSTOMER,
+    "    inverse: customer\n",
+    "    inverse: customer\n"
+    "\nvalidations:\n"
+    "  - id: many_invoices\n"
+    "    severity: warning\n"
+    '    assert: "invoice_count < 3"\n'
+    "    message: This customer already has several invoices.\n",
+)
+CODE_SETTLED = (
+    CUSTOMER,
+    "    unique: true\n    edit_mask: {regex: \"[A-Z][A-Z0-9-]{0,19}\"}\n",
+    "    unique: true\n    edit_mask: {regex: \"[A-Z][A-Z0-9-]{0,19}\"}\n"
+    '    immutable_when: "invoice_count > 0"\n',
+)
+EMAIL_SETTLED = (
+    CUSTOMER,
+    "    inverse: customer\n",
+    "    inverse: customer\n"
+    "\nappearance:\n"
+    "  - name: invoiced\n"
+    '    when: "invoice_count > 0"\n'
+    "    enabled: false\n"
+    "    fields: [email]\n",
+)
+LINE = "models/sales/invoice_line.yaml"
+# Value only -- it counts the invoice's own lines -- and built from a
+# field that is not: a rule reading it needs both worked out.
+READY = _invoice_field("ready", "count(lines) > 0 and due_date > invoice_date", "boolean")
+POST_WHEN_READY = (
+    INVOICE,
+    '    enabled_when: "count(lines) > 0"\n',
+    '    enabled_when: "ready"\n',
+)
+BULK_LINE = (
+    LINE,
+    "  total:\n",
+    "  bulk:\n"
+    "    type: boolean\n"
+    "    computed:\n"
+    '      expression: "quantity > 1"\n'
+    "      materialization: virtual\n"
+    "\n  total:\n",
+)
+BULK_SAYS_SO = (
+    LINE,
+    "  - id: unusual_quantity\n",
+    "  - id: bulk_says_so\n"
+    '    assert: "bulk or quantity <= 1"\n'
+    "    message: A line of more than one is bulk.\n"
+    "\n  - id: unusual_quantity\n",
+)
+AVERAGE_LINE = (
+    INVOICE,
+    "  lines:\n",
+    "  average_line:\n"
+    "    type: decimal\n"
+    "    precision: 12\n"
+    "    scale: 2\n"
+    "    computed:\n"
+    '      expression: "sum(lines.total) / 3"\n'
+    "      materialization: virtual\n"
+    "\n  lines:\n",
+)
+AVERAGE_IS_POSITIVE = (
+    INVOICE,
+    "  - id: invoice_has_lines\n",
+    "  - id: average_is_positive\n"
+    '    assert: "average_line >= 0"\n'
+    "    message: A line never costs less than nothing.\n"
+    "\n  - id: invoice_has_lines\n",
+)
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_validation_reading_a_calculated_field_sees_it(
+    adapter: str, tmp_path: Path
+) -> None:
+    """`due_date` has no column: a rule reading it saw nothing and refused."""
+
+    _repository, records = runtime(adapter, _compiled(tmp_path, DUE_AFTER_INVOICE))
+    session = records.begin_edit("sales.Invoice", 2, clerk())
+    session.set("currency", "USD")
+
+    committed = records.commit(session, clerk())
+
+    assert committed["currency"] == "USD"
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_warning_reads_what_the_database_counts(
+    adapter: str, tmp_path: Path
+) -> None:
+    _repository, records = runtime(
+        adapter, _compiled(tmp_path, INVOICE_COUNT, MANY_INVOICES)
+    )
+    busy = records.begin_edit("crm.Customer", 1, clerk())
+    busy.set("name", "Adria Consulting d.o.o.")
+    quiet = records.begin_edit("crm.Customer", 4, clerk())
+    quiet.set("name", "Still no invoices")
+    fresh = records.create("crm.Customer", clerk())
+    fresh.set("code", "NEW")
+    fresh.set("name", "A customer with no invoices yet")
+
+    with pytest.raises(ValidationFailed) as refused:
+        records.commit(busy, clerk())
+    records.commit(quiet, clerk())
+    created = records.commit(fresh, clerk())
+
+    assert [issue.rule for issue in refused.value.issues] == ["many_invoices"]
+    # A new customer holds no invoices: it counts none, and is not warned.
+    assert created["invoice_count"] == 0
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_immutable_when_reads_what_the_database_counts(
+    adapter: str, tmp_path: Path
+) -> None:
+    _repository, records = runtime(
+        adapter, _compiled(tmp_path, INVOICE_COUNT, CODE_SETTLED)
+    )
+    invoiced = records.begin_edit("crm.Customer", 1, clerk())
+    invoiced.set("code", "ADRIA2")
+    uninvoiced = records.begin_edit("crm.Customer", 4, clerk())
+    uninvoiced.set("code", "NONE2")
+
+    with pytest.raises(ImmutableFieldError):
+        records.commit(invoiced, clerk())
+    assert records.commit(uninvoiced, clerk())["code"] == "NONE2"
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_an_appearance_rule_reads_what_the_database_counts_at_commit(
+    adapter: str, tmp_path: Path
+) -> None:
+    _repository, records = runtime(
+        adapter, _compiled(tmp_path, INVOICE_COUNT, EMAIL_SETTLED)
+    )
+    invoiced = records.begin_edit("crm.Customer", 1, clerk())
+    invoiced.set("email", "accounts@adria.example")
+    uninvoiced = records.begin_edit("crm.Customer", 4, clerk())
+    uninvoiced.set("email", "hello@none.example")
+
+    with pytest.raises(ImmutableFieldError):
+        records.commit(invoiced, clerk())
+    assert records.commit(uninvoiced, clerk())["email"] == "hello@none.example"
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_an_action_condition_reads_a_calculated_field(
+    adapter: str, tmp_path: Path
+) -> None:
+    model = _compiled(tmp_path, READY, POST_WHEN_READY)
+    _repository, records = runtime(adapter, model)
+    actions = ActionService(model, records)
+    configure_application_runtime(model, records, actions)
+
+    outcome = actions.execute("sales.Invoice", "post", 2, {}, clerk())
+
+    assert outcome.record["status"] == "posted"
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_line_rule_reads_the_lines_calculated_field(
+    adapter: str, tmp_path: Path
+) -> None:
+    _repository, records = runtime(
+        adapter, _compiled(tmp_path, BULK_LINE, BULK_SAYS_SO)
+    )
+    session = records.begin_edit("sales.Invoice", 2, clerk())
+    session.set("currency", "USD")
+
+    assert records.commit(session, clerk())["currency"] == "USD"
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_value_a_rule_reads_is_not_checked_as_an_input(
+    adapter: str, tmp_path: Path
+) -> None:
+    """184.1666... is what the average is, not a value someone typed in."""
+
+    _repository, records = runtime(
+        adapter, _compiled(tmp_path, AVERAGE_LINE, AVERAGE_IS_POSITIVE)
+    )
+    session = records.begin_edit("sales.Invoice", 6, clerk())
+    session.set("currency", "USD")
+
+    assert records.commit(session, clerk())["currency"] == "USD"
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_rule_counts_what_its_reader_may_not_be_shown(
+    adapter: str, tmp_path: Path
+) -> None:
+    """The rule is the model's: the count it reads is not withheld from it."""
+
+    keeper = (
+        POLICIES,
+        "  invoice_poster:\n",
+        "  customer_keeper:\n"
+        "    grants:\n"
+        "      - crm.customer.read\n"
+        "      - crm.customer.write\n"
+        "\n  invoice_poster:\n",
+    )
+    _repository, records = runtime(
+        adapter, _compiled(tmp_path, INVOICE_COUNT, MANY_INVOICES, keeper)
+    )
+    context = RequestContext(
+        Principal("user:keeper", roles=frozenset({"customer_keeper"})),
+        channel=Channel.TUI,
+    )
+    busy = records.begin_edit("crm.Customer", 1, context)
+    busy.set("name", "Adria Consulting d.o.o.")
+    quiet = records.begin_edit("crm.Customer", 4, context)
+    quiet.set("name", "Still no invoices")
+
+    with pytest.raises(ValidationFailed) as refused:
+        records.commit(busy, context)
+    committed = records.commit(quiet, context)
+
+    assert [issue.rule for issue in refused.value.issues] == ["many_invoices"]
+    assert committed["invoice_count"] is PROTECTED
