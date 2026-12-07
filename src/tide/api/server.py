@@ -59,6 +59,7 @@ from tide.api.contracts import (
     TidePresentationManifest,
     TidePasswordLoginInput,
     TideQueryInput,
+    TideRelatedSource,
     TideSortInput,
     TideReferenceSelectionInput,
     TideReferenceSelectionResult,
@@ -2741,6 +2742,7 @@ def _query_endpoint(
                         if payload.named_filter is not None
                         else None
                     ),
+                    related=_related_edge(records.model, payload.related),
                 ),
                 context,
             )
@@ -3181,6 +3183,7 @@ def _distinct_endpoint(
                     if payload.named_filter is not None
                     else None
                 ),
+                related=_related_edge(records.model, payload.related),
             )
         except QueryFieldError as error:
             raise _bad_request(str(error)) from error
@@ -3673,6 +3676,30 @@ def _precondition_required(message: str) -> HTTPException:
     return HTTPException(
         status_code=428,
         detail={"code": "precondition_required", "message": message},
+    )
+
+
+def _related_edge(
+    model: ApplicationModel, related: TideRelatedSource | None
+) -> tuple[str, str, Any] | None:
+    """The wire edge as the service's tuple, the owner's identity typed.
+
+    The identity is typed by the owner's own key, as a record URL's is: a
+    malformed one is a bad request (``ValueError``/``TypeError``). An owner
+    the model does not know is passed through untyped -- the service
+    refuses the edge itself, with a message naming what was sent.
+    """
+
+    if related is None:
+        return None
+    try:
+        owner = model.entity(related.entity)
+    except (KeyError, ValueError):
+        return (related.entity, related.field, related.identity)
+    return (
+        related.entity,
+        related.field,
+        _coerce_identity(model, owner.primary_key, related.identity),
     )
 
 

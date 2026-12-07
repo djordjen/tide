@@ -23,6 +23,7 @@ from tide.api.contracts import (
     TidePresentationManifest,
     TideQueryInput,
     TideReferenceSelectionInput,
+    TideRelatedSource,
     TideReferenceSelectionResult,
     TideReportDocument,
     TideSessionInfo,
@@ -336,15 +337,15 @@ class TideApiClient:
                 if query.named_filter is not None
                 else None
             ),
+            related=_related_source(query.related),
         )
         body = payload.model_dump(mode="json")
-        # Absent, not null: a server from before either key existed forbids
-        # unknown keys, and a query that names neither must stay
+        # Absent, not null: a server from before any of these keys existed
+        # forbids unknown keys, and a query that names none must stay
         # byte-identical to what it always sent.
-        if payload.lookup_source is None:
-            body.pop("lookup_source", None)
-        if payload.named_filter is None:
-            body.pop("named_filter", None)
+        for key in ("lookup_source", "named_filter", "related"):
+            if body.get(key) is None:
+                body.pop(key, None)
         response = self._request(
             "POST",
             f"{resource}/_query",
@@ -378,6 +379,7 @@ class TideApiClient:
         filters: tuple[FilterCondition, ...] = (),
         *,
         named_filter: tuple[str, str] | None = None,
+        related: tuple[str, str, Any] | None = None,
     ) -> DistinctValues:
         """One column's bounded distinct values, typed the way records are."""
 
@@ -398,10 +400,12 @@ class TideApiClient:
                 if named_filter is not None
                 else None
             ),
+            related=_related_source(related),
         )
         distinct_body = payload.model_dump(mode="json")
-        if payload.named_filter is None:
-            distinct_body.pop("named_filter", None)
+        for key in ("named_filter", "related"):
+            if distinct_body.get(key) is None:
+                distinct_body.pop(key, None)
         response = self._request(
             "POST",
             f"{resource}/_distinct",
@@ -1396,6 +1400,27 @@ def _encode_generic(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_encode_generic(child) for child in value]
     return value
+
+
+def _related_source(
+    related: tuple[str, str, Any] | None,
+) -> TideRelatedSource | None:
+    """The service's edge as the wire spells it.
+
+    An integer identity stays an integer; any other key -- a code, a uuid,
+    a decimal -- travels as its text, which the server types by the owner's
+    own key exactly as it types an identity in a record's URL.
+    """
+
+    if related is None:
+        return None
+    entity, field, identity = related
+    wire_identity = (
+        identity
+        if isinstance(identity, int) and not isinstance(identity, bool)
+        else str(_encode_generic(identity))
+    )
+    return TideRelatedSource(entity=entity, field=field, identity=wire_identity)
 
 
 def _primary_key(entity: NormalizedEntity) -> NormalizedField:

@@ -174,6 +174,21 @@ class TideNamedFilterRef(BaseModel):
     name: str = Field(min_length=1)
 
 
+class TideRelatedSource(BaseModel):
+    """One owner's associated rows: ``entity.field`` of record ``identity``.
+
+    The edge, never a condition: the server reads the owner as the caller,
+    then narrows the queried entity by the collection's own inverse. An
+    owned collection is refused -- its rows are part of the record.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entity: str = Field(min_length=1)
+    field: str = Field(min_length=1)
+    identity: int | str
+
+
 class TideQueryInput(BaseModel):
     """Structured query body; values are normalized against entity metadata."""
 
@@ -186,6 +201,7 @@ class TideQueryInput(BaseModel):
     summaries: tuple[TideSummaryInput, ...] = ()
     lookup_source: TideLookupSource | None = None
     named_filter: TideNamedFilterRef | None = None
+    related: TideRelatedSource | None = None
 
 
 class TideDistinctInput(BaseModel):
@@ -196,6 +212,7 @@ class TideDistinctInput(BaseModel):
     field: str = Field(min_length=1)
     filters: tuple[TideFilterInput, ...] = ()
     named_filter: TideNamedFilterRef | None = None
+    related: TideRelatedSource | None = None
 
 
 class TideExportInput(BaseModel):

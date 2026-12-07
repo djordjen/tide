@@ -652,6 +652,84 @@ class RecordsService:
             )
         return self.lookup_criteria(owner_name, field_name)
 
+    def _resolve_related(
+        self,
+        queried_entity: str,
+        related: tuple[str, str, Any],
+        context: RequestContext,
+    ) -> FilterCondition:
+        """Turn (owner, collection, identity) into the condition it means.
+
+        An associated collection is not part of its owner (D4); its rows
+        are a query of their own entity, narrowed to the ones whose inverse
+        reference names the owner. Asking for one owner's rows is reading
+        that owner, so the owner is read first, as this principal, and
+        refuses as its own read would: an owner the entity grant, the
+        collection field's policy or a row policy keeps from this principal
+        refuses the edge too. Comparing the inverse is then authorised by
+        the collection, not by the inverse field's own permission -- the
+        rows are what the collection would have shown.
+
+        A bad edge is a bad query (``QueryFieldError``). An owned
+        collection is refused too: its rows are in the record, and read
+        with it.
+        """
+
+        owner_name, field_name, identity = related
+        try:
+            owner = self.model.entity(owner_name)
+        except (KeyError, ValueError) as error:
+            raise QueryFieldError(
+                f"unknown related entity {owner_name!r}"
+            ) from error
+        field = owner.fields.get(field_name)
+        if field is None:
+            raise QueryFieldError(f"unknown related field {field_name!r}")
+        if field.metadata["type"] != "collection" or not field.target_entity:
+            raise QueryFieldError(
+                f"related field {field_name!r} is not a collection"
+            )
+        if field.target_entity != queried_entity:
+            raise QueryFieldError(
+                f"related {owner_name}.{field_name} does not hold "
+                f"{queried_entity} rows"
+            )
+        if collection_is_owned(field):
+            raise QueryFieldError(
+                f"{owner_name}.{field_name} is part of its record; read the "
+                "record"
+            )
+        inverse = field.metadata.get("inverse")
+        if not inverse:
+            raise QueryFieldError(
+                f"related {owner_name}.{field_name} declares no inverse"
+            )
+        self.security.authorize_entity(owner, "read", context)
+        if not self.security.can_read_field(owner_name, field_name, context):
+            raise AuthorizationError(
+                f"field {field_name!r} of {owner_name} is not readable"
+            )
+        self.authorize_record_visibility(owner_name, identity, context)
+        return FilterCondition(str(inverse), "eq", identity)
+
+    def _related_filters(
+        self,
+        entity: NormalizedEntity,
+        related: tuple[str, str, Any] | None,
+        context: RequestContext,
+    ) -> tuple[FilterCondition, ...]:
+        """The edge's condition, normalised like any filter, or nothing.
+
+        It joins the query's own filters, so whatever pins or reads those --
+        the cursor shape, the summaries, the distinct values -- is pinned to
+        the owner too: a cursor issued for one owner fits no other.
+        """
+
+        if related is None:
+            return ()
+        condition = self._resolve_related(entity.name, related, context)
+        return (_normalize_filter(self.model, entity, condition),)
+
     def _resolve_named_filter(
         self,
         queried_entity: str,
@@ -1078,7 +1156,7 @@ class RecordsService:
         normalized_filters = tuple(
             _normalize_filter(self.model, entity, condition)
             for condition in query.filters
-        )
+        ) + self._related_filters(entity, query.related, context)
         primary_key = _primary_key(entity)
         sort_fields = list(query.sort)
         if not any(sort.field == primary_key for sort in sort_fields):
@@ -1236,6 +1314,7 @@ class RecordsService:
         *,
         limit: int = 200,
         named_filter: tuple[str, str] | None = None,
+        related: tuple[str, str, Any] | None = None,
     ) -> DistinctValues:
         """The column's distinct values under the caller's conditions.
 
@@ -1258,7 +1337,7 @@ class RecordsService:
         normalized = tuple(
             _normalize_filter(self.model, entity, condition)
             for condition in filters
-        )
+        ) + self._related_filters(entity, related, context)
         # The list a funnel offers is drawn from the rows the grid shows, so
         # the view's chosen filter narrows it exactly as it narrows the page.
         criteria = self._query_criteria(entity_name, None, named_filter, context)

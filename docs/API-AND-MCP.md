@@ -631,9 +631,24 @@ carries one: an unknown view or name is `400`, a filter that reads a value
 the principal may not read is `403`, and a body with no filter chosen omits
 the key. The manifest lists each view's usable filters as `{name, label}`.
 
+A query may carry `related`, `{"entity": ..., "field": ..., "identity": ...}`:
+the rows an associated collection -- one without `cascade`, which is not
+part of its record -- holds for one owner. `{"entity": "crm.Customer",
+"field": "invoices", "identity": 2}` on `/api/v1/invoices/_query` is
+customer 2's invoices. The server reads the owner first, as the caller, and
+the edge refuses as that read would: `403` without the owner's read grant,
+the collection field's read, or past a row policy that hides the owner;
+`404` when there is no such owner. It then narrows the query by the
+collection's inverse reference, beside the queried entity's own row
+policies. Like `named_filter`, it names an edge and never carries a
+condition. An owned collection, a field that is not a collection, or one
+whose rows are not this resource's, is `400`; the identity is typed by the
+owner's key, so a malformed one is `400` too. Cursors are pinned to the
+owner: a cursor issued for one owner's rows is refused for another's.
+
 `POST /api/v1/{resource}/_distinct` answers one column's distinct values
 under the same typed conditions (`{field, filters}` and optionally the same
-`named_filter` in, values beside
+`named_filter` and `related` in, values beside
 display names and a `truncated` flag out) -- what a column filter's
 checkbox list is made of, and equally a way for an API or MCP consumer to
 ask what a column holds without paging. The filter contract gained `in`

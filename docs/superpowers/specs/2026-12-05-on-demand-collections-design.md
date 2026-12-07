@@ -86,7 +86,8 @@ This half changes no contract. It is where the 982 statements go.
   into criteria, no expression is ever on the wire.
 - **Security is the owner's and the target's together.** The server first
   reads the owner record as this principal (its row policies apply; an
-  unreadable owner is `404`, as for a direct read), then requires the
+  unreadable owner refuses as a direct read does -- `404` when there is
+  none, `403` when a row policy hides it), then requires the
   collection field to be readable and the target entity listable, and only
   then adds `inverse == <owner>` beside the target's own row policies.
   Asking for one owner's rows is reading that owner.
@@ -173,7 +174,8 @@ Each phase is a separate set of commits with its own gate.
 
 - SQL statements per page, counted by an engine event listener and pinned,
   for owned batching (and for "a list loads nothing nobody reads").
-- The related edge: an unreadable owner is `404`, a withheld collection
+- The related edge: a missing owner is `404` and a hidden one `403`, as
+  its direct read is; a withheld collection
   field is `403`, a target the principal may not list is `403`; paging and
   filters through the edge; a cursor from one owner refused for another;
   both adapters.

@@ -79,6 +79,11 @@ class QuerySpec:
     # same way and for the same reason: what a caller chooses is which
     # declared rule applies, never the rule's text.
     named_filter: tuple[str, str] | None = None
+    # The rows an associated collection holds for one owner, as (owner
+    # entity, collection field, owner identity). The service checks the
+    # owner may be read and turns the edge into ``inverse == identity``;
+    # a remote service forwards the edge as it forwards the two above.
+    related: tuple[str, str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
