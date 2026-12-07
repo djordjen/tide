@@ -537,7 +537,10 @@ def test_view_tabs_collections_and_action_bars_are_compiler_validated(
                 "entity: demo.Root",
                 "fields:",
                 "  id: {type: integer, primary_key: true}",
-                "  lines: {type: collection, target: demo.Line, inverse: root}",
+                # Owned: these are the rules for rows the record holds. An
+                # associated collection's section is test_related_sections.
+                "  lines: {type: collection, target: demo.Line, inverse: root, "
+                "cascade: [create, update]}",
             ]
         ),
         encoding="utf-8",

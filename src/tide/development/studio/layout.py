@@ -7,7 +7,11 @@ from typing import Any, Literal
 
 
 from tide.labels import humanize
-from tide.compiler.normalized import NormalizedEntity, ResolvedView
+from tide.compiler.normalized import (
+    NormalizedEntity,
+    ResolvedView,
+    collection_is_associated,
+)
 from tide.development.designer import (
     DesignerDocumentReference,
     DesignerInsertSequenceItemCommand,
@@ -168,11 +172,17 @@ def view_layout_sections(
         source_path = ("layout", index) if source_paths else None
         if collection_name is not None:
             field = entity.field(collection_name)
+            # A related list has no action bar: its rows are edited as records
+            # of their own, and the compiler refuses one there.
+            row_actions: tuple[str, ...] = (
+                () if collection_is_associated(field) else ("add", "apply", "remove")
+            )
             configured_actions = tuple(str(name) for name in section.get("actions", ()))
-            actions = configured_actions or ("add", "apply", "remove")
+            actions = configured_actions or row_actions
             label = view_field_label(collection_name, field)
             kind: Literal["group", "collection"] = "collection"
         else:
+            row_actions = ()
             actions = ()
             label = str(section["group"])
             kind = "group"
@@ -190,11 +200,7 @@ def view_layout_sections(
                     else None
                 ),
                 actions=actions,
-                available_actions=(
-                    ("add", "apply", "remove")
-                    if collection_name is not None
-                    else ()
-                ),
+                available_actions=row_actions,
                 source_path=source_path,
                 editable=source_path is not None,
                 can_move_up=source_path is not None and index > 0,
@@ -216,6 +222,10 @@ def available_view_collections(
         metadata = field.metadata
         target = metadata.get("target")
         if name in used or metadata.get("type") != "collection" or not target:
+            continue
+        if collection_is_associated(field):
+            # Not rows of the record: an inline editor of them does not
+            # compile here. Its section names a browse of the target.
             continue
         inline_views = tuple(
             view.name

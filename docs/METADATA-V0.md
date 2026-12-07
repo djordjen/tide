@@ -160,9 +160,13 @@ label. Repeated labels place sections on the same tab; unlabelled sections use
 `General` when at least one tab is present. Form views may declare an ordered
 `actions` sequence containing `cancel`, `save`, and action names defined by the
 entity. Collection sections may declare an ordered subset of `add`, `apply`,
-and `remove`. Omitted sequences use renderer defaults. Collection `view` values
-must resolve to an `inline_edit` view for the collection target entity. Invalid
-tab, action-bar, or inline-view presentation reports `TIDE244`.
+and `remove`. Omitted sequences use renderer defaults. A section over an owned
+collection (one with `cascade`) names an `inline_edit` view of the collection
+target. A section over an associated collection names a `browse` view of the
+target and declares no `actions`: its rows are not part of the record, so it
+is a read-only list of them, read through the target's own query, and each
+row is edited as a record of its own. Invalid tab, action-bar, inline-view or
+related-view presentation reports `TIDE244`.
 
 A browse view may declare `summaries:`, a mapping from column name to one of
 the closed set `sum`, `count`, `avg`, `min`, `max`:

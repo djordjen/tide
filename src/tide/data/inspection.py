@@ -13,7 +13,7 @@ it reports rather than guesses.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields as dataclass_fields
+from dataclasses import dataclass
 import fnmatch
 import keyword
 import re
@@ -35,7 +35,6 @@ from sqlalchemy.sql.type_api import TypeEngine
 
 from tide.labels import humanize_qualified
 
-from .repository import RelationshipLoadPlan
 from .sqlalchemy import _as_comparable, _create_engine
 
 __all__ = [
@@ -91,6 +90,11 @@ class InspectedCollection:
     Reflection can only find the half of a relationship that holds the column.
     Proposing that half alone gives every child a picker and every parent
     nothing -- no way to see, from a record, what points at it.
+
+    It is proposed *associated* (no `cascade`): a schema cannot say which
+    rows a record owns, and an associated collection is the reading that
+    claims nothing -- a list of the child, read through its own query,
+    neither loaded with the record nor written through it.
     """
 
     owner: str
@@ -100,10 +104,10 @@ class InspectedCollection:
 
     @property
     def view(self) -> str:
-        # Qualified by the owner: two entities can hold a same-named
-        # collection of the same child, and one view cannot serve both
-        # because each hides a different key.
-        return f"{self.owner}.{self.name}.inline"
+        # The child's own browse: its columns are the list's, less the key
+        # naming the record the list is shown inside, which the manifest
+        # leaves out itself.
+        return f"{self.target}.browse"
 
     @property
     def declaration(self) -> str:
@@ -807,25 +811,20 @@ def render_project(
     because a model that compiles is not the same thing as an application.
     """
 
-    collections = (
-        synthesize_collections(proposal.entities)[0] if runnable else {}
-    )
-    children = {entity.name: entity for entity in proposal.entities}
+    collections = synthesize_collections(proposal.entities) if runnable else {}
     documents: dict[str, str] = {}
     for entity in proposal.entities:
         permissions = _permissions(entity) if runnable else None
-        owned = collections.get(entity.name, ())
-        documents[f"models/{entity.filename}"] = entity.document(permissions, owned)
+        related = collections.get(entity.name, ())
+        documents[f"models/{entity.filename}"] = entity.document(
+            permissions, related
+        )
         if not runnable:
             continue
         stem = entity.filename.removesuffix(".yaml")
         documents[f"views/{stem}-browse.yaml"] = _list_view(entity, "browse")
         documents[f"views/{stem}-lookup.yaml"] = _list_view(entity, "lookup")
-        documents[f"views/{stem}-edit.yaml"] = _edit_view(entity, owned)
-        for collection in owned:
-            documents[f"views/{stem}-{collection.name}-inline.yaml"] = _inline_view(
-                collection, children[collection.target]
-            )
+        documents[f"views/{stem}-edit.yaml"] = _edit_view(entity, related)
 
     manifest = [
         'schema_version: "0.1"',
@@ -872,28 +871,17 @@ def _list_view(entity: InspectedEntity, kind: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-#: How many collection hops hydration will make before it refuses. Read from
-#: the load plan rather than restated, because a proposal that exceeds it does
-#: not degrade -- `RelationshipExpansionLimit` fails the whole list, so a
-#: browse over the entity at the top of too long a chain shows nothing at all.
-MAX_COLLECTION_CHAIN: int = next(
-    int(item.default)
-    for item in dataclass_fields(RelationshipLoadPlan)
-    if item.name == "max_depth" and isinstance(item.default, int)
-)
-
-
 def synthesize_collections(
     entities: tuple[InspectedEntity, ...],
-) -> tuple[dict[str, tuple[InspectedCollection, ...]], tuple[SkippedObject, ...]]:
-    """Turn every proposed reference around, as far as hydration can follow.
+) -> dict[str, tuple[InspectedCollection, ...]]:
+    """Turn every proposed reference around, keyed by the entity it points at.
 
-    Collections are loaded eagerly and with no cycle guard, so the graph these
-    make has to stay a shallow DAG: an entity pointing at itself would recurse
-    forever, and a chain longer than the load plan follows fails the list
-    rather than truncating it. What cannot be turned around is returned rather
-    than dropped, because a missing tab is not something a reader would think
-    to look for.
+    Every one, including an entity pointing at itself, a cycle and a chain
+    of any length: an associated collection is read a page at a time through
+    its own query and never loaded with the record, so there is no graph
+    for a list to walk and nothing to decline. (They were declined while
+    collections were loaded with every row -- past the load plan's depth the
+    repository raised and emptied the browse at the head of the chain.)
     """
 
     incoming: dict[str, list[tuple[str, str]]] = {}
@@ -901,44 +889,9 @@ def synthesize_collections(
         for field_name, target in child.references:
             incoming.setdefault(target, []).append((child.name, field_name))
 
-    edges: dict[str, set[str]] = {entity.name: set() for entity in entities}
-    owned: dict[str, tuple[InspectedCollection, ...]] = {}
-    declined: list[SkippedObject] = []
+    collections: dict[str, tuple[InspectedCollection, ...]] = {}
     for entity in entities:
-        accepted: list[tuple[str, str]] = []
-        for child_name, inverse in incoming.get(entity.name, ()):
-            origin = f"{child_name}.{inverse}"
-            if child_name == entity.name:
-                declined.append(
-                    SkippedObject(
-                        origin,
-                        "a collection of its own entity would be hydrated "
-                        "into itself without end",
-                    )
-                )
-                continue
-            if _reaches(edges, child_name, entity.name):
-                declined.append(
-                    SkippedObject(
-                        origin,
-                        f"a collection here would close a cycle back to "
-                        f"{entity.name}",
-                    )
-                )
-                continue
-            edges[entity.name].add(child_name)
-            if _longest_chain(edges) > MAX_COLLECTION_CHAIN:
-                edges[entity.name].discard(child_name)
-                declined.append(
-                    SkippedObject(
-                        origin,
-                        "a collection here would put a record more than "
-                        f"{MAX_COLLECTION_CHAIN} hops from a list that loads it",
-                    )
-                )
-                continue
-            accepted.append((child_name, inverse))
-
+        accepted = incoming.get(entity.name, [])
         if not accepted:
             continue
         # Naming a collection after the child alone collides the moment a child
@@ -949,47 +902,18 @@ def synthesize_collections(
             if sum(name == candidate for name, _ in accepted) > 1
         }
         used = {name for name, _ in entity.fields}
-        collections: list[InspectedCollection] = []
+        proposed: list[InspectedCollection] = []
         for child_name, inverse in accepted:
             base = _snake(child_name.split(".")[-1])
             name = _field_name(
                 f"{base}_{inverse}" if child_name in repeated else base, used
             )
             used.add(name)
-            collections.append(
+            proposed.append(
                 InspectedCollection(entity.name, name, child_name, inverse)
             )
-        owned[entity.name] = tuple(collections)
-    return owned, tuple(declined)
-
-
-def _reaches(edges: dict[str, set[str]], start: str, goal: str) -> bool:
-    stack, seen = [start], set()
-    while stack:
-        node = stack.pop()
-        if node == goal:
-            return True
-        if node in seen:
-            continue
-        seen.add(node)
-        stack.extend(edges.get(node, ()))
-    return False
-
-
-def _longest_chain(edges: dict[str, set[str]]) -> int:
-    """The most collection hops any list would make. The graph is acyclic."""
-
-    memo: dict[str, int] = {}
-
-    def downstream(node: str) -> int:
-        if node not in memo:
-            memo[node] = max(
-                (1 + downstream(child) for child in edges.get(node, ())),
-                default=0,
-            )
-        return memo[node]
-
-    return max((downstream(node) for node in edges), default=0)
+        collections[entity.name] = tuple(proposed)
+    return collections
 
 
 def _edit_view(
@@ -1032,38 +956,8 @@ def _edit_view(
             [
                 f"- collection: {collection.name}",
                 f"  view: {collection.view}",
-                "  actions: [add, apply, remove]",
             ]
         )
-    return "\n".join(lines) + "\n"
-
-
-def _inline_view(collection: InspectedCollection, child: InspectedEntity) -> str:
-    """The row editor for one collection, minus the key that placed it there.
-
-    The reference tying a row to the record it is already displayed inside
-    carries no information on that screen, and the collection sets it anyway.
-    """
-
-    lines = [
-        f"view: {collection.view}",
-        f"entity: {child.name}",
-        "kind: inline_edit",
-    ]
-    pickers = tuple(
-        (name, target)
-        for name, target in child.references
-        if name != collection.inverse
-    )
-    if pickers:
-        lines.append("fields:")
-        lines.extend(
-            f"  {name}: {{editor: lookup, lookup_view: {target}.lookup}}" for name, target in pickers
-        )
-    lines.append("columns:")
-    lines.extend(
-        f"- {name}" for name in child.column_order if name != collection.inverse
-    )
     return "\n".join(lines) + "\n"
 
 

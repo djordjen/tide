@@ -2493,6 +2493,13 @@ def _validate_layout(
                     document,
                     ("layout", index, "collection"),
                 )
+            # Without `cascade` the rows are not part of the record: the
+            # section is a list of another entity, shown through a browse of
+            # it, and an invoice is edited as an invoice -- never as a row
+            # of its customer.
+            associated = (
+                field is not None and field.type == "collection" and not field.cascade
+            )
             referenced_view = node.get("view")
             if referenced_view and referenced_view not in views:
                 _add(
@@ -2501,6 +2508,18 @@ def _validate_layout(
                     f"unknown collection view {referenced_view!r}",
                     document,
                     ("layout", index, "view"),
+                )
+            elif associated and field is not None:
+                _validate_related_section(
+                    referenced_view,
+                    entity,
+                    str(collection),
+                    field,
+                    entities,
+                    views,
+                    document,
+                    ("layout", index),
+                    diagnostics,
                 )
             elif referenced_view:
                 inline_view = views[referenced_view]
@@ -2521,7 +2540,17 @@ def _validate_layout(
                         ("layout", index, "view"),
                     )
             raw_actions = node.get("actions")
-            if raw_actions is not None:
+            if raw_actions is not None and associated and field is not None:
+                _add(
+                    diagnostics,
+                    "TIDE244",
+                    f"a section over {entity.entity}.{collection} has no "
+                    f"actions: its {field.target} rows are not part of the "
+                    "record, and are edited as records of their own",
+                    document,
+                    ("layout", index, "actions"),
+                )
+            elif raw_actions is not None:
                 _validate_action_names(
                     raw_actions,
                     allowed={"add", "apply", "remove"},
@@ -2538,6 +2567,50 @@ def _validate_layout(
                 document,
                 ("layout", index, "actions"),
             )
+
+
+def _validate_related_section(
+    referenced_view: Any,
+    entity: EntitySource,
+    field_name: str,
+    field: FieldSource,
+    entities: dict[str, EntitySource],
+    views: dict[str, ViewSource],
+    document: SourceDocument,
+    path: tuple[str | int, ...],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """An associated collection's section names a browse view of its rows.
+
+    The browse supplies the columns, sorting and filtering a list of that
+    entity already has. Naming none is refused rather than left to drop the
+    section without a word.
+    """
+
+    collection = f"{entity.entity}.{field_name}"
+    if not referenced_view:
+        _add(
+            diagnostics,
+            "TIDE244",
+            f"a section over {collection} must name a browse view of "
+            f"{field.target}: an associated collection is a list of its own, "
+            "not rows of the record",
+            document,
+            path,
+        )
+        return
+    browse = views[referenced_view]
+    browse_entity = browse.entity or _infer_view_entity(referenced_view, entities)
+    if _view_kind(browse) != "browse" or browse_entity != field.target:
+        _add(
+            diagnostics,
+            "TIDE244",
+            f"collection view {referenced_view!r} must be a browse view of "
+            f"{field.target}: {collection} is an associated collection, a list "
+            "read through its own query",
+            document,
+            (*path, "view"),
+        )
 
 
 def _validate_view_actions(

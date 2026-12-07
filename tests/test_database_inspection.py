@@ -11,14 +11,16 @@ from sqlalchemy.dialects import mssql
 
 from tide import compile_project
 from tide.cli import main
-from tide.compiler.normalized import ApplicationModel
+from tide.compiler.normalized import ApplicationModel, collection_is_associated
 from tide.data import SQLAlchemyRepository, inspect_schema, render_project
 from tide.data import inspection
 from tide.data.inspection import (
-    MAX_COLLECTION_CHAIN,
     InspectionProposal,
     synthesize_collections,
 )
+from tide.runtime import Channel, Principal, RequestContext
+from tide.data import QuerySpec
+from tide.services import RecordsService
 from tide.presentation import field_label, form_layout_sections
 
 LEGACY_DDL = (
@@ -406,9 +408,9 @@ def test_a_runnable_proposal_is_one_the_tui_can_actually_open(
         "legacy.CustomerMaster.edit",
         "legacy.CustomerMaster.lookup",
         "legacy.EmployeeMaster.browse",
-        # The inline editor for the collection turned around from
-        # CUSTOMER_MASTER's foreign key.
-        "legacy.EmployeeMaster.customer_master.inline",
+        # No inline editor for the collection turned around from
+        # CUSTOMER_MASTER's foreign key: its section shows the customers'
+        # own browse.
         "legacy.EmployeeMaster.edit",
         "legacy.EmployeeMaster.lookup",
     ]
@@ -473,16 +475,18 @@ def test_a_reference_becomes_a_collection_on_the_entity_it_points_at(
     assert collection.metadata["target"] == "legacy.CustomerMaster"
     assert collection.metadata["inverse"] == "owner_employee_no"
 
-    inline = model.views["legacy.EmployeeMaster.customer_master.inline"]
-    assert inline.entity == "legacy.CustomerMaster"
-    assert inline.kind == "inline_edit"
-    # The key that ties a row to the record it is already inside is noise.
-    assert "owner_employee_no" not in inline.data["columns"]
-
+    # Not part of the employee: reflection cannot tell what a record owns,
+    # so the collection is associated -- a list of customers, shown
+    # through their own browse. No row editor, no actions: a customer is
+    # edited as a customer.
+    assert collection_is_associated(collection)
+    assert not [name for name in model.views if name.endswith(".inline")]
     layout = model.views["legacy.EmployeeMaster.edit"].data["layout"]
     section = next(item for item in layout if "collection" in item)
-    assert section["collection"] == "customer_master"
-    assert section["view"] == "legacy.EmployeeMaster.customer_master.inline"
+    assert dict(section) == {
+        "collection": "customer_master",
+        "view": "legacy.CustomerMaster.browse",
+    }
 
     # A browse view lists columns, and a collection is not one.
     browse = model.views["legacy.EmployeeMaster.browse"].data["columns"]
@@ -495,7 +499,7 @@ def test_two_keys_from_one_table_become_two_differently_named_collections(
     """Naming a collection after the child alone collides the moment it repeats.
 
     ROUTE_LEG points at DEPOT twice and DEPOT points at itself, so the owner
-    would otherwise be given three fields called `route_leg` and `depot`.
+    would otherwise be given two fields called `route_leg`.
     """
 
     model = _compiled(inspect_schema(paired_url), tmp_path, "paired", runnable=True)
@@ -506,45 +510,83 @@ def test_two_keys_from_one_table_become_two_differently_named_collections(
         for name, field in depot.fields.items()
         if field.metadata["type"] == "collection"
     }
-    # DEPOT.PARENT_DEPOT_NO points at DEPOT: a collection there is hydrated
-    # into itself for ever, so it is declined rather than proposed.
+    # DEPOT.PARENT_DEPOT_NO points at DEPOT. A list is read a page at a
+    # time through its own query and never loaded into the record, so a
+    # collection of its own entity is proposed like any other.
     assert collections == {
         "route_leg_origin_no": "origin_no",
         "route_leg_destination_no": "destination_no",
+        "depot": "parent_depot_no",
     }
-    for name in collections:
-        assert f"legacy.Depot.{name}.inline" in model.views
+    sections = {
+        item["collection"]: item["view"]
+        for item in model.views["legacy.Depot.edit"].data["layout"]
+        if "collection" in item
+    }
+    assert sections == {
+        "route_leg_origin_no": "legacy.RouteLeg.browse",
+        "route_leg_destination_no": "legacy.RouteLeg.browse",
+        "depot": "legacy.Depot.browse",
+    }
 
-    _, declined = synthesize_collections(inspect_schema(paired_url).entities)
-    assert [(item.name, "without end" in item.reason) for item in declined] == [
-        ("legacy.Depot.parent_depot_no", True)
-    ]
 
-
-def test_a_collection_chain_hydration_cannot_follow_is_declined(
-    tmp_path: Path,
+@pytest.mark.parametrize("shape", ["chain", "cycle"])
+def test_every_reference_is_turned_around_and_every_list_still_opens(
+    tmp_path: Path, shape: str
 ) -> None:
-    """Too deep is not slower, it is a list that returns nothing at all.
+    """A chain of any length and a cycle are proposed, and nothing breaks.
 
-    Collections load eagerly, and past `RelationshipLoadPlan.max_depth` the
-    repository raises `RelationshipExpansionLimit` rather than truncating --
-    so one chain too long breaks the browse for the entity at its head.
+    These used to be declined: collections were loaded with every row, so
+    a chain longer than the load plan followed raised
+    `RelationshipExpansionLimit` and emptied the browse at its head, and a
+    cycle recursed. An associated collection is now read through its own
+    query and never loaded with the record, so the property worth pinning
+    is the one the decline protected -- every browse still answers.
     """
 
-    depth = MAX_COLLECTION_CHAIN + 1
-    statements = ["CREATE TABLE T0 (ID INTEGER PRIMARY KEY, NAME VARCHAR(20))"]
-    statements += [
-        f"CREATE TABLE T{index} (ID INTEGER PRIMARY KEY, "
-        f"PARENT_ID INTEGER REFERENCES T{index - 1}(ID))"
-        for index in range(1, depth + 1)
-    ]
-    proposal = inspect_schema(_database(tmp_path, "chain.db", tuple(statements)))
-    owned, declined = synthesize_collections(proposal.entities)
+    if shape == "cycle":
+        statements = (
+            "CREATE TABLE T0 (ID INTEGER PRIMARY KEY, "
+            "PARTNER_ID INTEGER REFERENCES T1(ID))",
+            "CREATE TABLE T1 (ID INTEGER PRIMARY KEY, "
+            "PARTNER_ID INTEGER REFERENCES T0(ID))",
+            "INSERT INTO T0 (ID, PARTNER_ID) VALUES (1, 1)",
+            "INSERT INTO T1 (ID, PARTNER_ID) VALUES (1, 1)",
+        )
+        url = _database(tmp_path, "cycle.db", statements)
+        expected_hops = 2
+    else:
+        depth = 6
+        chain = ["CREATE TABLE T0 (ID INTEGER PRIMARY KEY, NAME VARCHAR(20))"]
+        chain += [
+            f"CREATE TABLE T{index} (ID INTEGER PRIMARY KEY, "
+            f"PARENT_ID INTEGER REFERENCES T{index - 1}(ID))"
+            for index in range(1, depth + 1)
+        ]
+        chain += ["INSERT INTO T0 (ID, NAME) VALUES (1, 'head')"]
+        chain += [
+            f"INSERT INTO T{index} (ID, PARENT_ID) VALUES (1, 1)"
+            for index in range(1, depth + 1)
+        ]
+        url = _database(tmp_path, "chain.db", tuple(chain))
+        expected_hops = depth
 
-    hops = sum(len(items) for items in owned.values())
-    assert hops == MAX_COLLECTION_CHAIN, owned
-    assert [item.name for item in declined] == [f"legacy.T{depth}.parent_id"]
-    assert f"{MAX_COLLECTION_CHAIN} hops" in declined[0].reason
+    proposal = inspect_schema(url)
+    collections = synthesize_collections(proposal.entities)
+    assert sum(len(items) for items in collections.values()) == expected_hops
+
+    model = _compiled(proposal, tmp_path, shape, runnable=True)
+    repository = SQLAlchemyRepository(model, url)
+    records = RecordsService(model, repository)
+    context = RequestContext(
+        principal=Principal("local:probe", roles=frozenset({"operator"})),
+        channel=Channel.TUI,
+    )
+    for entity in proposal.entities:
+        page = records.query_page(entity.name, QuerySpec(limit=10), context)
+        assert len(page.records) == 1, entity.name
+        assert records.get(entity.name, 1, context)["id"] == 1
+    repository.dispose()
 
 
 def test_a_runnable_proposal_opens_in_the_tui_over_real_rows(

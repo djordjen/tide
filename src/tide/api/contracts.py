@@ -745,11 +745,27 @@ class TidePresentationFormCollection(BaseModel):
     draft_operations: tuple[Literal["create", "update"], ...] = ()
     writable: bool = False
     tab: str | None = None
+    source: Literal["related"] | None = None
+    """``related`` for an associated collection, whose rows are not part of
+    the record: the client reads them through ``query_path`` with the edge
+    ``related: {entity: <this form's entity>, field: <name>, identity: <the
+    record's>}`` and opens one at ``resource_path``. ``view`` is then a
+    browse of the target, and nothing is editable here. Absent for an owned
+    collection, whose rows arrive inside the record."""
+    query_path: str | None = Field(default=None, pattern=r"^/")
+    resource_path: str | None = Field(default=None, pattern=r"^/")
 
     @model_validator(mode="after")
     def editor_configuration_is_consistent(
         self,
     ) -> TidePresentationFormCollection:
+        if self.source == "related":
+            if self.query_path is None or self.resource_path is None:
+                raise ValueError("a related collection names its query paths")
+            if self.writable or self.fields or self.actions or self.draft_operations:
+                raise ValueError("a related collection is not edited in place")
+        elif self.query_path is not None or self.resource_path is not None:
+            raise ValueError("only a related collection names query paths")
         editor_names = {
             field_name
             for group in self.groups

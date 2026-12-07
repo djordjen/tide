@@ -345,7 +345,8 @@ Reflection finds only the half of a relationship that holds the column, so a
 proposal built from foreign keys alone gives every child a picker and every
 parent nothing — no way to see, from a record, what points at it.
 `--runnable` turns each reference around and gives the entity it points at a
-collection, an inline row editor, and a section on its form. A table pointed
+collection and a section on its form that lists those rows through the
+child's own browse. A table pointed
 at twice, or one that points at itself, keeps the key in the name:
 
 ```yaml
@@ -359,25 +360,16 @@ intermediate tables carry their own surrogate key, so schema v0.1 maps them as
 ordinary entities with two references — and the collection synthesized from
 each reference is what puts them on both parents' forms.
 
-Collections are loaded eagerly and with no cycle guard, so the graph they make
-has to stay a shallow acyclic one. Three shapes are declined and named on
-stderr rather than proposed:
-
-```text
-Collection not proposed -- legacy.EquipmentInstance.replaced_by: a collection of its own entity would be hydrated into itself without end
-```
-
-| Declined | Because |
-|---|---|
-| a table pointing at itself | the collection would be hydrated into itself for ever |
-| a key closing a cycle back to the owner | the same, one hop further out |
-| a chain longer than `RelationshipLoadPlan.max_depth` | past it the repository raises `RelationshipExpansionLimit` |
-
-The last one is not a slow list, it is an empty one: hydration refuses rather
-than truncating, so a single over-long chain breaks the browse for the entity
-at its head. The limit is read from the load plan rather than restated here.
-The reference itself always survives — only the collection turned around from
-it is declined, so nothing is lost from the record that holds the key.
+The collection is proposed *associated* -- no `cascade` -- because a schema
+cannot say which rows a record owns, and an associated collection claims
+nothing: it is a read-only list, read a page at a time through the child's
+own query, never loaded with the record and never written through it. So
+every key is turned around, including a table pointing at itself, a key
+closing a cycle and a chain of any length. These used to be declined, while
+collections were loaded with every row: a self-reference recursed, and a
+chain past the load plan's depth raised and emptied the browse at its head.
+To make the rows part of the record and editable inside it, declare
+`cascade` on the collection and give its section an `inline_edit` view.
 
 **The Textual form renders every declared collection.** Each collection owns
 its own table and line editors, and the one bar of line actions follows the

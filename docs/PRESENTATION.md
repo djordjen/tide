@@ -445,12 +445,27 @@ is declared. A collection section may order any subset of `add`, `apply`, and
 `remove`, while a form-level `actions` sequence orders `cancel`, `save`, and
 the entity's declared domain actions. Omitting either action sequence preserves
 the generated defaults. The compiler rejects empty/unsafe tab labels, duplicate
-or unknown actions, and collection views that are not compatible inline editors
-(`TIDE244`).
+or unknown actions, collection views that are not compatible inline editors,
+and a section over an associated collection that names anything but a browse
+view of its target or declares actions (`TIDE244`).
+
+An associated collection -- one without `cascade` -- is a list of another
+entity, not rows of the record, so its section is a related list:
+
+```yaml
+  - collection: invoices
+    view: sales.Invoice.browse
+```
+
+The manifest marks it `source: "related"` and gives the target's query and
+resource paths; a renderer reads its rows through the target's own query
+with the related edge, shows the browse's columns less the inverse, and
+opens a row as a record of its own.
 
 Studio's **Layout…** dialog edits that same shared contract. It assigns/clears
-tabs, moves complete group or collection sections, adds an unused collection
-only with a compatible inline view, removes only the view placement, and edits
+tabs, moves complete group or collection sections, adds an unused owned
+collection only with a compatible inline view (a related list offers no
+action bar), removes only the view placement, and edits
 record/collection action sequences. These operations are still bounded,
 compiler-validated, undoable, diffed, and persisted only through the approved
 Designer save boundary.

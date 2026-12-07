@@ -10,3 +10,8 @@ layout:
     rows:
       - [code, email]
       - [name, active]
+
+  # Not part of the customer: a list of its invoices, read through the
+  # invoice list's own query and opened as invoices.
+  - collection: invoices
+    view: sales.Invoice.browse

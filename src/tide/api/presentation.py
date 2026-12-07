@@ -39,9 +39,11 @@ from tide.compiler.normalized import (
     NormalizedEntity,
     NormalizedField,
     ResolvedView,
+    collection_is_associated,
     line_field_is_editable,
 )
 from tide.presentation import (
+    FormLayoutSection,
     application_navigation,
     action_label,
     browse_columns,
@@ -455,6 +457,18 @@ def _form_contract(
         if collection_name is None or collection_name not in readable:
             continue
         field = entity.field(collection_name)
+        if collection_is_associated(field):
+            related = _related_section_contract(
+                model,
+                field,
+                section,
+                session,
+                exposures,
+                base_path=base_path,
+            )
+            if related is not None:
+                sections.append(related)
+            continue
         inline = (
             model.views.get(section.inline_view)
             if section.inline_view is not None
@@ -621,6 +635,81 @@ def _form_contract(
             and entity.actions[action_name].get("expose", {}).get("rest")
             is True
         ),
+    )
+
+
+def _related_section_contract(
+    model: ApplicationModel,
+    field: NormalizedField,
+    section: FormLayoutSection,
+    session: TideSessionInfo,
+    exposures: Mapping[str, RestExposure],
+    *,
+    base_path: str,
+) -> TidePresentationFormCollection | None:
+    """An associated collection's section: a read-only list of its rows.
+
+    The caller has already found the collection field readable. What is
+    left is the target's own list grant -- the related edge refuses without
+    it -- and the browse's columns this principal may read, minus the
+    inverse: every row of the list names the record it is shown inside.
+    """
+
+    browse = (
+        model.views.get(section.inline_view)
+        if section.inline_view is not None
+        else None
+    )
+    if (
+        field.target_entity is None
+        or browse is None
+        or browse.kind != "browse"
+        or browse.entity != field.target_entity
+    ):
+        return None
+    target = model.entity(field.target_entity)
+    capabilities = session.entities.get(target.name)
+    exposure = exposures.get(target.name)
+    if (
+        capabilities is None
+        or exposure is None
+        or "list" not in capabilities.operations
+        or "list" not in exposure.operations
+    ):
+        return None
+    readable = frozenset(capabilities.readable_fields)
+    inverse = field.metadata.get("inverse")
+    column_names = tuple(
+        name
+        for name in browse_columns(browse, target)
+        if name in readable and name != inverse
+    )
+    if not column_names:
+        return None
+    root_path = f"{base_path.rstrip('/')}/{exposure.path}"
+    identity_field = _primary_key(target)
+    return TidePresentationFormCollection(
+        name=field.name,
+        label=field_label(field),
+        record_label=_record_label(target, field_label(field)),
+        entity=target.name,
+        view=browse.name,
+        identity_field=identity_field if identity_field in readable else None,
+        columns=tuple(
+            _column_contract(
+                target,
+                name,
+                model,
+                session,
+                exposures,
+                base_path=base_path,
+            )
+            for name in column_names
+        ),
+        tab=section.tab,
+        source="related",
+        query_path=f"{root_path}/_query",
+        resource_path=root_path,
     )
 
 
