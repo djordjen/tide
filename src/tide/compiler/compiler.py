@@ -155,6 +155,7 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
         root,
         project_source.database.mode,
     )
+    _refuse_unanswered_counts(entities, entity_documents, diagnostics)
     _validate_views(
         views,
         view_documents,
@@ -3758,6 +3759,15 @@ def _refuse_associated_reads(
             if field is None:
                 break
             if field.type == "collection" and not field.cascade:
+                # The database answers a count on the record whose list it
+                # is; reached through a reference there is no such record.
+                remedy = (
+                    f"; declare a calculated field on {current.entity} that "
+                    "counts it -- the database answers that -- and read the "
+                    "field instead"
+                    if index == 0
+                    else ""
+                )
                 _add(
                     diagnostics,
                     "TIDE309",
@@ -3765,7 +3775,7 @@ def _refuse_associated_reads(
                     f"record does not hold: {current.entity}.{part} is an "
                     f"associated collection -- a list of {field.target}, read "
                     "through its own query, not part of the record a rule is "
-                    "checked on",
+                    f"checked on{remedy}",
                     document,
                     path,
                 )
@@ -4002,8 +4012,11 @@ def _queryable_shapes(
         )
         if probe.refusal is not None:
             return probe.refusal
+        if probe.aggregates:
+            return answered(entity, probe.aggregates, probe.dependencies)
         reads: list[tuple[tuple[tuple[str, str], ...], str]] = []
         computes: list[tuple[tuple[str, ...], str, str]] = []
+        collections: list[tuple[str, str]] = []
         for dependency in probe.dependencies:
             current = entity
             hops: list[tuple[str, str]] = []
@@ -4025,6 +4038,13 @@ def _queryable_shapes(
                 nested = resolve(current.entity, terminal_name)
                 if isinstance(nested, str):
                     return f"it reads {dependency!r}, and {nested}"
+                if nested.get("collections") and hops:
+                    return (
+                        f"it reads {dependency!r}, which the database answers "
+                        f"on each {current.entity}'s own rows, not through a "
+                        "reference"
+                    )
+                collections.extend(nested.get("collections", ()))
                 for inner_prefix, inner_name, inner_expression in nested["computes"]:
                     computes.append(
                         ((*prefix, *inner_prefix), inner_name, inner_expression)
@@ -4036,9 +4056,79 @@ def _queryable_shapes(
                     reads.append(((*hops, *inner_hops), inner_field))
             if hops:
                 reads.append((tuple(hops), terminal_name))
-        return {
+        shape: dict[str, Any] = {
             "reads": tuple(dict.fromkeys(reads)),
             "computes": tuple(dict.fromkeys(computes)),
+        }
+        if collections:
+            # Built from a count the database answers: the associated rows
+            # it counts are read to show this field too.
+            shape["collections"] = tuple(dict.fromkeys(collections))
+        return shape
+
+    def answered(
+        entity: EntitySource,
+        aggregates: tuple[str, ...],
+        dependencies: tuple[str, ...],
+    ) -> dict[str, Any] | str:
+        """The shape of a field that folds the entity's associated rows.
+
+        Such a field is answered where the rows are, for the stored row --
+        so it may read nothing else of the record, which a draft could
+        have changed. Past the collection it reads one field of each row:
+        a stored value, or a calculated one from that row alone.
+        """
+
+        others = [path for path in dependencies if path not in aggregates]
+        if others:
+            return (
+                f"it counts {aggregates[0]!r} and also reads {others[0]!r}: "
+                "the database answers the count for the stored row, so the "
+                "field reads nothing else of its record -- declare the count "
+                "alone and read it from a second calculated field"
+            )
+        collections: list[tuple[str, str]] = []
+        computes: list[tuple[tuple[str, ...], str, str]] = []
+        for path in aggregates:
+            name, *rest = path.split(".")
+            collection = entity.fields[name]
+            target = entities.get(str(collection.target))
+            if target is None:
+                return f"{path!r} does not reach an entity"
+            collections.append((name, target.entity))
+            if not rest:
+                continue
+            terminal = target.fields.get(rest[0])
+            if (
+                len(rest) > 1
+                or terminal is None
+                or terminal.type in {"collection", "file"}
+            ):
+                return (
+                    f"it counts {path!r}: past an associated collection the "
+                    "database reads one field of its rows, a stored value or "
+                    "a calculated one"
+                )
+            if (
+                terminal.computed is not None
+                and terminal.computed.materialization == "virtual"
+            ):
+                nested = resolve(target.entity, rest[0])
+                if isinstance(nested, str) or nested["reads"] or nested.get(
+                    "collections"
+                ):
+                    return (
+                        f"it counts {path!r}, and {target.entity}.{rest[0]} is "
+                        "not one value from its own row"
+                    )
+                for inner_prefix, inner_name, inner_expression in nested["computes"]:
+                    computes.append(((name, *inner_prefix), inner_name, inner_expression))
+                computes.append(((name,), rest[0], terminal.computed.expression))
+        return {
+            "reads": (),
+            "computes": tuple(dict.fromkeys(computes)),
+            "database": True,
+            "collections": tuple(dict.fromkeys(collections)),
         }
 
     for entity_name, entity in entities.items():
@@ -4046,6 +4136,74 @@ def _queryable_shapes(
             if field.computed is not None and field.computed.materialization == "virtual":
                 resolve(entity_name, field_name)
     return resolved
+
+
+def _refuse_unanswered_counts(
+    entities: dict[str, EntitySource],
+    documents: dict[str, SourceDocument],
+    diagnostics: list[Diagnostic],
+) -> None:
+    """Refuse a calculated field over rows no one can hand it (`TIDE310`).
+
+    An associated collection is not part of its record, so a calculated
+    field that reads one -- itself, or through another calculated field --
+    has nothing to be worked out from on a record in hand. The database can
+    answer an aggregate over the entity's own list; anything else reading
+    one is refused, with the reason the database cannot.
+    """
+
+    shapes = _queryable_shapes(entities)
+    reaching: dict[tuple[str, str], bool] = {}
+
+    def reaches(entity: EntitySource, field_name: str) -> bool:
+        key = (entity.entity, field_name)
+        if key in reaching:
+            return reaching[key]
+        reaching[key] = False  # a cycle is someone else's diagnostic
+        field = entity.fields[field_name]
+        assert field.computed is not None
+        found = any(
+            path_reaches(entity, path.split("."))
+            for path in scalar_shape(
+                field.computed.expression, entity=entity, entities=entities
+            ).dependencies
+        )
+        reaching[key] = found
+        return found
+
+    def path_reaches(entity: EntitySource, parts: list[str]) -> bool:
+        current: EntitySource | None = entity
+        for part in parts:
+            field = current.fields.get(part) if current is not None else None
+            if field is None or current is None:
+                return False
+            if field.type == "collection" and not field.cascade:
+                return True
+            if field.computed is not None and field.computed.materialization == "virtual":
+                return reaches(current, part)
+            current = entities.get(field.target) if field.target else None
+        return False
+
+    for entity_name, entity in entities.items():
+        for field_name, field in entity.fields.items():
+            if field.computed is None or field.computed.materialization != "virtual":
+                continue
+            shape = shapes.get((entity_name, field_name))
+            if not isinstance(shape, str) or shape.startswith("it does not "):
+                continue
+            if not reaches(entity, field_name):
+                continue
+            _add(
+                diagnostics,
+                "TIDE310",
+                f"{entity_name}.{field_name} reads rows {entity_name} does not "
+                f"hold, and the database cannot work it out: {shape}. A "
+                "calculated field over an associated collection folds the "
+                "entity's own list -- count, sum, average, min, max, any, "
+                "all -- and reads nothing else",
+                documents[entity_name],
+                ("fields", field_name, "computed", "expression"),
+            )
 
 
 def _queryable_metadata(

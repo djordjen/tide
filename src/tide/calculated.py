@@ -41,6 +41,10 @@ class CalculationStep:
     expression: str
     field_type: str
     scale: int | None
+    # Worked out where the rows are: a field that folds its entity's own
+    # associated collection, or a value on each of those rows. A reader
+    # holding only the record takes the database's answer for these.
+    database: bool = False
 
     @property
     def reads_a_stored_value(self) -> bool:
@@ -104,35 +108,68 @@ def _step(
     name: str,
 ) -> CalculationStep:
     owner = entity
+    through_collection = False
     for hop in prefix:
-        owner = entities[str(owner.fields[hop].target_entity)]
+        through = owner.fields[hop]
+        through_collection = through_collection or (
+            through.metadata["type"] == "collection"
+        )
+        owner = entities[str(through.target_entity)]
     metadata = owner.fields[name].metadata
     scale = metadata.get("scale")
+    shape = metadata.get("queryable")
     return CalculationStep(
         prefix=prefix,
         name=name,
         expression=str(metadata["computed"]["expression"]),
         field_type=str(metadata["type"]),
         scale=scale if isinstance(scale, int) else None,
+        database=through_collection
+        or (isinstance(shape, Mapping) and bool(shape.get("database"))),
     )
 
 
-def calculate(field: CalculatedField, subject: MutableMapping[str, Any]) -> Any:
+def calculate(
+    field: CalculatedField,
+    subject: MutableMapping[str, Any],
+    *,
+    database_answered: bool = False,
+) -> Any:
     """Work ``field`` out on ``subject``, a row with its walks followed.
 
     ``subject`` is written to: every step leaves its answer on the row it
     was worked out on, which is how a later step reads an earlier one. A
     row a walk did not reach leaves nothing to work out, and whatever
-    reads it finds nothing there.
+    reads it finds nothing there. A step through a collection is worked
+    out on each of its rows.
+
+    ``database_answered`` says the database's answers are already on the
+    subject -- a reader holding the record, not the rows it counts -- so
+    the steps only the rows can answer are left as they are.
     """
 
     for step in field.steps:
-        node: Any = subject
-        for hop in step.prefix:
-            node = node.get(hop) if isinstance(node, MutableMapping) else None
-        if isinstance(node, MutableMapping):
+        if database_answered and step.database:
+            continue
+        for node in _rows_at(subject, step.prefix):
             node[step.name] = _answer(step, node)
     return subject.get(field.name)
+
+
+def _rows_at(
+    subject: MutableMapping[str, Any], prefix: tuple[str, ...]
+) -> list[MutableMapping[str, Any]]:
+    nodes: list[Any] = [subject]
+    for hop in prefix:
+        reached: list[Any] = []
+        for node in nodes:
+            value = node.get(hop) if isinstance(node, MutableMapping) else None
+            if isinstance(value, (list, tuple)):
+                reached.extend(value)
+            elif value is not None:
+                reached.append(value)
+        nodes = reached
+    return [node for node in nodes if isinstance(node, MutableMapping)]
 
 
 def _answer(step: CalculationStep, row: Mapping[str, Any]) -> Any:

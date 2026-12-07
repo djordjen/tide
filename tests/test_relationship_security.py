@@ -312,37 +312,59 @@ def test_relationship_depth_limit_fails_instead_of_returning_partial_data(
     runtime_factory: tuple[str, RuntimeFactory],
     tmp_path: Path,
 ) -> None:
-    """A customer read used to load its invoices and their lines, two
-    levels down. The invoices are associated now, so only a rule that
-    counts them reaches that far -- here a calculated field -- and the
-    limit still refuses the read rather than answer on partial rows."""
+    """Only owned rows are loaded with a record, so only owned nesting can
+    reach the depth limit -- here an invoice whose lines own notes, two
+    levels down. The limit refuses the read rather than answer without the
+    notes. (Associated rows are never loaded: a count of them is the
+    database's answer, and has no depth.)"""
 
     _adapter, create = runtime_factory
-    plain, _repository = create(
-        compile_project(INVOICING),
-        relationship_max_depth=1,
-    )
-    counted = rewritten_project(
+    project = rewritten_project(
         tmp_path,
         (
             (
-                "models/crm/customer.yaml",
-                "  invoices:\n",
-                "  line_count:\n"
-                "    type: integer\n"
-                "    computed:\n"
-                '      expression: "count(invoices.lines)"\n'
-                "      materialization: virtual\n"
+                "models/sales/invoice_line.yaml",
+                "  invoice:\n",
+                "  notes:\n"
+                "    type: collection\n"
+                "    target: sales.LineNote\n"
+                "    inverse: line\n"
+                "    cascade: [create, update]\n"
                 "\n"
-                "  invoices:\n",
+                "  invoice:\n",
             ),
         ),
     )
-    records, _repository = create(
-        compile_project(counted),
-        relationship_max_depth=1,
+    (project / "models/sales/line_note.yaml").write_text(
+        "entity: sales.LineNote\n"
+        "label: Line Notes\n"
+        "permissions:\n"
+        "  list: sales.invoice.read\n"
+        "  read: sales.invoice.read\n"
+        "  create: sales.invoice.write\n"
+        "  update: sales.invoice.write\n"
+        "fields:\n"
+        "  id: {type: integer, primary_key: true}\n"
+        "  text: {type: string, length: 200, required: true}\n"
+        "  line:\n"
+        "    type: reference\n"
+        "    target: sales.InvoiceLine\n"
+        "    storage: line_id\n"
+        "    inverse: notes\n"
+        "    required: true\n"
+        "    on_delete: cascade\n",
+        encoding="utf-8",
     )
+    model = compile_project(project)
+    shallow, _repository = create(model, relationship_max_depth=1)
+    deep, repository = create(model, relationship_max_depth=1)
+    note = {"id": 1, "text": "Checked on site"}
+    if isinstance(repository, InMemoryRepository):
+        repository._records["sales.Invoice"][10]["lines"][1]["notes"] = [note]
+    else:
+        assert isinstance(repository, SQLAlchemyRepository)
+        repository.seed("sales.LineNote", [{**note, "line": 102}])
 
-    assert "invoices" not in plain.get("crm.Customer", 1, context())
+    assert [line["id"] for line in shallow.get("sales.Invoice", 10, context())["lines"]]
     with pytest.raises(RelationshipExpansionLimit, match="depth"):
-        records.get("crm.Customer", 1, context())
+        deep.get("sales.Invoice", 10, context())

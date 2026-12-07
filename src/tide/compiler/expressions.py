@@ -131,6 +131,14 @@ class ScalarShape:
 
     refusal: str | None
     dependencies: tuple[str, ...]
+    # The paths aggregated over the entity's own associated collections --
+    # `invoices`, `invoices.total` -- which a database answers per row with
+    # a subquery. Empty for an expression that counts nothing.
+    aggregates: tuple[str, ...] = ()
+
+
+AGGREGATES = frozenset({"count", "sum", "average", "min", "max", "any", "all"})
+"""The functions that fold a collection's rows into one value."""
 
 
 def scalar_shape(
@@ -143,10 +151,13 @@ def scalar_shape(
 
     A database can compute such a value where the rows are read -- its own
     columns, a walk through references, arithmetic, the scalar functions --
-    and so can order by it and compare it. What it cannot be asked for
-    here is anything read from a collection, text joined with ``+`` (an
-    addition to one database and a conversion error to another), or the
-    several-argument ``min`` and ``max``.
+    and so can order by it and compare it. One more thing it can answer
+    per row is an aggregate over the entity's own associated collection,
+    rows of another entity that point back: those are listed in
+    ``aggregates`` for the caller to judge. What it cannot be asked for
+    here is anything else read from a collection, text joined with ``+``
+    (an addition to one database and a conversion error to another), or
+    the several-argument ``min`` and ``max``.
     """
 
     tree, _, syntax_issue = _parse(expression)
@@ -157,7 +168,11 @@ def scalar_shape(
     refusal = probe.refusal
     if refusal is None and probe.issues:
         refusal = "it does not validate"
-    return ScalarShape(refusal, tuple(sorted(probe.dependencies)))
+    return ScalarShape(
+        refusal,
+        tuple(sorted(probe.dependencies)),
+        tuple(dict.fromkeys(probe.aggregates)),
+    )
 
 
 def evaluate_expression(
@@ -493,6 +508,8 @@ class _ScalarProbe(_ExpressionValidator):
             entity=entity, entities=entities, parameters={}, globals_={}
         )
         self.refusal: str | None = None
+        self.aggregates: list[str] = []
+        self._aggregating = 0
 
     def _note(self, reason: str) -> None:
         if self.refusal is None:
@@ -500,13 +517,13 @@ class _ScalarProbe(_ExpressionValidator):
 
     def visit_Name(self, node: ast.Name) -> str:
         value_type = super().visit_Name(node)
-        if value_type.startswith("collection["):
+        if value_type.startswith("collection[") and not self._aggregating:
             self._note("it reads a collection")
         return value_type
 
     def visit_Attribute(self, node: ast.Attribute) -> str:
         value_type = super().visit_Attribute(node)
-        if value_type.startswith("collection["):
+        if value_type.startswith("collection[") and not self._aggregating:
             self._note("it reads a collection")
         return value_type
 
@@ -517,9 +534,59 @@ class _ScalarProbe(_ExpressionValidator):
         return value_type
 
     def visit_Call(self, node: ast.Call) -> str:
+        path = self._aggregated_path(node)
+        if path is not None:
+            parts = path.split(".")
+            if self._is_associated(self.entity, parts[0]):
+                # The entity's own associated rows, folded per row: what a
+                # correlated subquery answers. The caller judges the rest.
+                self.aggregates.append(path)
+                self._aggregating += 1
+                try:
+                    return _ExpressionValidator.visit_Call(self, node)
+                finally:
+                    self._aggregating -= 1
+            if self._crosses_associated(parts):
+                self._note(
+                    f"it counts {path!r}, another record's rows: the database "
+                    "answers a count on the record whose list it is"
+                )
         if isinstance(node.func, ast.Name) and node.func.id in {"min", "max"}:
             self._note(f"it calls {node.func.id}")
         return super().visit_Call(node)
+
+    @staticmethod
+    def _aggregated_path(node: ast.Call) -> str | None:
+        if not (
+            isinstance(node.func, ast.Name)
+            and node.func.id in AGGREGATES
+            and len(node.args) == 1
+        ):
+            return None
+        argument = node.args[0]
+        if isinstance(argument, ast.Name):
+            return argument.id
+        if isinstance(argument, ast.Attribute):
+            return ".".join(_attribute_parts(argument)) or None
+        return None
+
+    @staticmethod
+    def _is_associated(entity: EntitySource, name: str) -> bool:
+        field = entity.fields.get(name)
+        return field is not None and field.type == "collection" and not field.cascade
+
+    def _crosses_associated(self, parts: list[str]) -> bool:
+        current: EntitySource | None = self.entity
+        for part in parts:
+            if current is None:
+                return False
+            if self._is_associated(current, part):
+                return True
+            field = current.fields.get(part)
+            if field is None or not field.target:
+                return False
+            current = self.entities.get(field.target)
+        return False
 
 
 class _Evaluator(ast.NodeVisitor):
