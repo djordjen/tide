@@ -242,6 +242,14 @@ fields:
     on_delete: cascade
 ```
 
+A line of an owned collection carries that reference on every surface:
+`line.invoice` is its invoice's identity whenever a line is read. The invoice
+assigns it -- a nested line in a request has no `invoice` field, and a line is
+saved under the record it is saved with. A rule on the line reads the invoice
+through it: a validation, a calculated field or a stored calculated field on
+`sales.InvoiceLine` may say `invoice.currency`, and while the invoice is being
+saved it reads the invoice as it stands in that save, unsaved changes included.
+
 The compiler normalizes a reference into foreign-key storage, object
 navigation, lookup behavior, integrity validation, and adapter metadata.
 

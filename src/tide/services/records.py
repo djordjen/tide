@@ -1970,10 +1970,10 @@ class RecordsService:
         renderer sends a collection back whole -- echoing a value the caller may
         not write is not an attempt to write it.
 
-        `immutable_when` is deliberately not evaluated here. A child rule
-        routinely addresses its parent (`invoice.status != 'draft'`), which is a
-        scalar foreign key in this context rather than a record, so evaluating
-        it would raise. The owning record's own rule already covers that case.
+        `immutable_when` is deliberately not evaluated here: a child's lock
+        would have to reach every line editor too, row by row, and none asks
+        for one. What freezes a posted invoice's lines is the owner's own lock
+        on the collection, derived from its transition's `locks_record`.
         """
 
         for field_name, field in entity.fields.items():
@@ -2066,8 +2066,22 @@ class RecordsService:
                 )
         return issues
 
-    def _coerce_values(self, entity_name: str, values: dict[str, Any]) -> list[ValidationIssue]:
-        """Coerce present values to their declared field types before any evaluation."""
+    def _coerce_values(
+        self,
+        entity_name: str,
+        values: dict[str, Any],
+        *,
+        owner: str | None = None,
+    ) -> list[ValidationIssue]:
+        """Coerce present values to their declared field types before any evaluation.
+
+        ``owner`` names an owned row's reference to the record it is saved
+        with. That is the record's to assign -- both adapters write it from
+        the record, whatever the row in hand says -- so it is neither
+        coerced nor looked up: asking the database whether the owner exists,
+        once per row, would be a statement per line for a value nobody's
+        input decides.
+        """
 
         entity = self.model.entity(entity_name)
         issues: list[ValidationIssue] = [
@@ -2079,7 +2093,7 @@ class RecordsService:
         ]
         for field_name, field in entity.fields.items():
             value = values.get(field_name)
-            if value is None:
+            if value is None or field_name == owner:
                 continue
             field_type = field.metadata["type"]
             if field_type == "reference":
@@ -2134,7 +2148,13 @@ class RecordsService:
                                 )
                             )
                             continue
-                        issues.extend(self._coerce_values(field.target_entity, item))
+                        issues.extend(
+                            self._coerce_values(
+                                field.target_entity,
+                                item,
+                                owner=field.metadata.get("inverse"),
+                            )
+                        )
                 continue
             coerced, valid = _coerce_scalar(field_type, value)
             if valid:
@@ -2181,13 +2201,32 @@ class RecordsService:
         if values.get(field.name) is None:
             values[field.name] = uuid4()
 
-    def _compute_entity(self, entity_name: str, values: dict[str, Any]) -> None:
+    def _compute_entity(
+        self,
+        entity_name: str,
+        values: dict[str, Any],
+        *,
+        owner: tuple[str, Mapping[str, Any]] | None = None,
+    ) -> None:
+        """Work out the stored calculated fields of a record being saved.
+
+        An owned row's are worked out first, each reading its owner through
+        its reference as the owner stands in this save -- ``owner`` is that
+        reference and the owner's values -- and the row itself keeps the
+        reference it had; the write assigns it.
+        """
+
         entity = self.model.entity(entity_name)
         for field_name, field in entity.fields.items():
             if field.metadata["type"] == "collection" and field.target_entity:
+                inverse = field.metadata.get("inverse")
                 items = values.get(field_name) or []
                 for item in items:
-                    self._compute_entity(field.target_entity, item)
+                    self._compute_entity(
+                        field.target_entity,
+                        item,
+                        owner=(inverse, values) if inverse else None,
+                    )
         remaining = {
             name
             for name, field in entity.fields.items()
@@ -2201,7 +2240,8 @@ class RecordsService:
                 if local_dependencies & remaining:
                     continue
                 values[field_name] = evaluate_expression(
-                    field.metadata["computed"]["expression"], values
+                    field.metadata["computed"]["expression"],
+                    values if owner is None else {**values, owner[0]: owner[1]},
                 )
                 remaining.remove(field_name)
                 progressed = True
@@ -2716,7 +2756,11 @@ class RecordsService:
         record a person reads shows them, but never withheld: a rule is the
         model's, not the reader's. A count is the stored row's; a record
         not yet stored holds none of the rows it counts. Owned rows get
-        the same, for their own entity's rules.
+        the same, for their own entity's rules -- and each holds its owner
+        through its reference as the owner stands in ``values``, unsaved
+        changes included, so a line's rule reading ``invoice.currency``
+        reads the currency being saved. A record not yet stored has no
+        stored owner to read; this one is there either way.
         """
 
         return self._with_rule_calculations(
@@ -2757,14 +2801,27 @@ class RecordsService:
             if not (collection_is_owned(field) and field.target_entity):
                 continue
             target = self.model.entity(field.target_entity)
-            if not self._rule_calculations(target):
+            inverse = field.metadata.get("inverse")
+            calculations = bool(self._rule_calculations(target))
+            if inverse is None and not calculations:
                 continue
             for row in result:
                 items = row.get(name)
-                if isinstance(items, list) and all(
-                    isinstance(item, Mapping) for item in items
+                if not (
+                    isinstance(items, list)
+                    and all(isinstance(item, Mapping) for item in items)
                 ):
-                    row[name] = self._with_rule_calculations(target, items, context)
+                    continue
+                held = [dict(item) for item in items]
+                if inverse is not None:
+                    # Before the row's own calculations, which may read it.
+                    for item in held:
+                        item[inverse] = row
+                row[name] = (
+                    self._with_rule_calculations(target, held, context)
+                    if calculations
+                    else held
+                )
         return result
 
     def _rule_calculations(self, entity: NormalizedEntity) -> frozenset[str]:
@@ -2933,6 +2990,8 @@ class RecordsService:
                         field=field_name,
                         target_entity=target.name,
                         order_by=field.metadata.get("order_by"),
+                        inverse=field.metadata.get("inverse"),
+                        key=_primary_key(current),
                     )
                     visit(target.name, ("read",), visible)
                     continue
@@ -3323,6 +3382,7 @@ def _delete_collections(model: ApplicationModel) -> tuple[DeleteCollection, ...]
             parent_field=field.name,
             child_entity=field.target_entity,
             child_primary_key=_primary_key(model.entity(field.target_entity)),
+            inverse=field.metadata.get("inverse"),
         )
         for entity in model.entities.values()
         for field in entity.fields.values()

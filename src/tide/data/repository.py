@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 from functools import wraps
 from types import MappingProxyType
 from typing import (
@@ -88,10 +88,21 @@ class QuerySpec:
 
 @dataclass(frozen=True, slots=True)
 class RelationshipLoad:
+    """One owned collection read with its record: ``source.field``.
+
+    Every row it reads carries ``inverse``, its reference to the record
+    that holds it, as that record's ``key``. A row that is part of a record
+    names the record on every adapter -- the database's column on one, the
+    record the row is kept in on the other.
+    """
+
     source_entity: str
     field: str
     target_entity: str
     order_by: str | None = None
+    _: KW_ONLY
+    inverse: str | None
+    key: str
 
 
 # One relationship walk as its (field, target entity) hops.
@@ -230,12 +241,18 @@ def soft_delete_marker(entity: Any) -> SoftDeleteMarker | None:
 
 @dataclass(frozen=True, slots=True)
 class DeleteCollection:
-    """One embedded collection used by document-shaped repositories."""
+    """One embedded collection used by document-shaped repositories.
+
+    ``inverse`` is the child's reference to its parent. A store that keeps
+    a child inside its parent writes it from there: the parent a child is
+    kept in is the parent it belongs to.
+    """
 
     parent_entity: str
     parent_field: str
     child_entity: str
     child_primary_key: str
+    inverse: str | None
 
 
 @dataclass(frozen=True, slots=True)

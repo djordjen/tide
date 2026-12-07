@@ -14,13 +14,11 @@ fields:
     type: integer
     required: true
     edit_mask: "0"
-    immutable_when: "invoice.status != 'draft'"
 
   description:
     type: string
     length: 200
     required: true
-    immutable_when: "invoice.status != 'draft'"
 
   quantity:
     type: decimal
@@ -29,7 +27,6 @@ fields:
     required: true
     minimum: 0.001
     edit_mask: "0.000"
-    immutable_when: "invoice.status != 'draft'"
 
   unit_price:
     type: decimal
@@ -38,7 +35,6 @@ fields:
     required: true
     format: money
     edit_mask: "0.00"
-    immutable_when: "invoice.status != 'draft'"
 
   invoice:
     type: reference
@@ -47,7 +43,6 @@ fields:
     inverse: lines
     required: true
     on_delete: cascade
-    immutable_when: "invoice.status != 'draft'"
 
   product:
     type: reference
@@ -65,7 +60,6 @@ fields:
       assign:
         description: {from: name, overwrite: always}
         unit_price: {from: unit_price, overwrite: always}
-    immutable_when: "invoice.status != 'draft'"
 
   total:
     type: decimal

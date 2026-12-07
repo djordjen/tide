@@ -49,8 +49,7 @@ INVOICE_REPORT = "reports/sales/invoice.yaml"
         (
             "field lock",
             LINE,
-            "    length: 200\n    required: true\n"
-            "    immutable_when: \"invoice.status != 'draft'\"\n",
+            "    length: 200\n    required: true\n",
             "    length: 200\n    required: true\n"
             '    immutable_when: "count(invoice.customer.invoices) > 5"\n',
             ("fields", "description", "immutable_when"),

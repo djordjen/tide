@@ -356,6 +356,15 @@ belongs to (`count(customer.invoices)` in an invoice's filter) does not
 apply that entity's own row policies again inside the count: that is the
 guard that keeps a policy from recursing into itself.
 
+**A rule on an owned row may read its owner.** A line holds its invoice in
+`invoice`, so a line's validation may assert `invoice.currency != 'XXX'` and a
+line's calculated field may be `invoice.number`. While the invoice is being
+saved, the line reads the invoice as it stands in that save -- the currency
+being saved, not the stored one -- and an invoice not stored yet is there too.
+Shown on a read, the line reads the invoice as stored. A row policy on lines
+may walk it as well (`invoice.status != 'cancelled'`), answered where the
+lines are read.
+
 **A missing value** answers as it does [everywhere](#missing-values):
 `iif(amount >= 1000, 'large', 'small')` over a row with no amount is
 `small` on the record, in a sort and in a filter alike.

@@ -665,7 +665,6 @@ class InMemoryRepository:
         with self._lock:
             bucket = self._records.setdefault(entity, {})
             record = deepcopy(values)
-            self._assign_collection_identities(entity, record, collections)
             identity = record.get(primary_key)
             if is_new:
                 if identity is None:
@@ -691,6 +690,7 @@ class InMemoryRepository:
                     # A NULL token TIDE did not write heals to 1 on its first
                     # save, the same arithmetic the SQL adapter applies.
                     record[version_field] = int(actual_version or 0) + 1
+            self._settle_collection_items(entity, record, identity, collections)
             previous = bucket.get(identity)
             bucket[identity] = deepcopy(record)
             if on_written is not None:
@@ -924,18 +924,21 @@ class InMemoryRepository:
         )
         return tuple(removed)
 
-    def _assign_collection_identities(
+    def _settle_collection_items(
         self,
         entity: str,
         record: dict[str, Any],
+        identity: Any,
         collections: tuple[DeleteCollection, ...],
     ) -> None:
-        """Give every embedded collection item its own durable key.
+        """Give every embedded collection item its own durable key, and its owner.
 
         Children live inside the parent record here, so nothing else would ever
         allocate one. Without a key a commit cannot distinguish an edited row
         from a replacement, and the relational adapter -- where children are
-        real rows -- would model the same data differently.
+        real rows -- would model the same data differently. Each child names
+        the record it is saved in, whatever the caller's copy said, as the
+        relational adapter's write sets the child's column.
         """
 
         for collection in collections:
@@ -946,7 +949,11 @@ class InMemoryRepository:
                 continue
             key = collection.child_primary_key
             for child in children:
-                if not isinstance(child, dict) or child.get(key) is not None:
+                if not isinstance(child, dict):
+                    continue
+                if collection.inverse is not None:
+                    child[collection.inverse] = identity
+                if child.get(key) is not None:
                     continue
                 child_identity = self._next_identity.get(collection.child_entity, 1)
                 self._next_identity[collection.child_entity] = child_identity + 1
@@ -1013,11 +1020,17 @@ def _apply_relationship_plan(
             raise ValueError(f"relationship {relationship!r} is not a collection")
         if not all(isinstance(item, Mapping) for item in source_items):
             raise ValueError(f"relationship {relationship!r} contains an invalid record")
-        items = [
-            deepcopy(dict(item))
-            for item in source_items
-            if admits(load.target_entity, item)
-        ]
+        owner = result.get(load.key)
+        items = []
+        for item in source_items:
+            row = deepcopy(dict(item))
+            if load.inverse is not None:
+                # The record a row is kept in is the record it belongs to,
+                # whatever the stored row says or leaves out; it is named
+                # before the row's own criteria read it.
+                row[load.inverse] = owner
+            if admits(load.target_entity, row):
+                items.append(row)
         if items and depth >= plan.max_depth:
             raise RelationshipExpansionLimit(relationship, "depth")
         if len(items) > plan.max_items:

@@ -50,7 +50,8 @@ The v0.1 compiler checks:
 - one primary key per entity and at most one integer concurrency token;
 - relationship targets, inverse fields, and collection ordering fields. A
   collection that declares `cascade` is **owned**: its rows are part of the
-  record, read, edited and saved with it. One without `cascade` is
+  record, read, edited and saved with it, and each names the record through
+  its `inverse`. One without `cascade` is
   **associated**: rows of the target whose `inverse` names the record, never
   part of it -- absent from the record on every surface and read through
   the target's own query with the related edge;

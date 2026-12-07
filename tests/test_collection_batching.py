@@ -198,20 +198,27 @@ def test_a_customer_page_reads_no_invoices_and_no_lines(
     assert all("invoices" not in record for record in listed)
 
 
-def test_children_still_leave_out_their_reference_to_the_parent(
+def test_children_keep_their_reference_to_the_parent(
     repository: SQLAlchemyRepository,
 ) -> None:
     # The SQL adapter's contract, two levels down, through a plan that
     # names the associated collection as a load. The service never does
     # (an associated collection is never part of a record) but the adapter
-    # reads both kinds from the target table, and its rows drop the key
-    # back to the parent either way.
+    # reads both kinds from the target table, and its rows keep the key
+    # back to the parent either way: a line names its invoice.
     seed_invoices(repository)
     plan = RelationshipLoadPlan(
         loads=(
-            RelationshipLoad("crm.Customer", "invoices", "sales.Invoice"),
             RelationshipLoad(
-                "sales.Invoice", "lines", "sales.InvoiceLine", "line_number"
+                "crm.Customer", "invoices", "sales.Invoice", inverse="customer", key="id"
+            ),
+            RelationshipLoad(
+                "sales.Invoice",
+                "lines",
+                "sales.InvoiceLine",
+                "line_number",
+                inverse="invoice",
+                key="id",
             ),
         ),
     )
@@ -221,10 +228,11 @@ def test_children_still_leave_out_their_reference_to_the_parent(
 
     invoices = customer["invoices"]
     assert [item["id"] for item in invoices] == [3, 6, 9, 12, 15, 18, 21, 24]
-    assert all("customer" not in item for item in invoices)
+    assert all(item["customer"] == 1 for item in invoices)
     assert all(
-        "invoice" not in line for item in invoices for line in item["lines"]
+        line["invoice"] == item["id"] for item in invoices for line in item["lines"]
     )
+    assert sum(len(item["lines"]) for item in invoices) == 16
 
 
 def test_batches_split_at_the_identity_limit(
@@ -272,7 +280,12 @@ def test_the_repository_refuses_a_parent_past_the_cap_on_its_own(
     plan = RelationshipLoadPlan(
         loads=(
             RelationshipLoad(
-                "sales.Invoice", "lines", "sales.InvoiceLine", "line_number"
+                "sales.Invoice",
+                "lines",
+                "sales.InvoiceLine",
+                "line_number",
+                inverse="invoice",
+                key="id",
             ),
         ),
         max_items=2,

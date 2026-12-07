@@ -1626,8 +1626,8 @@ class SQLAlchemyRepository:
         """Read one collection for many parents, grouped by parent.
 
         Each parent's rows keep the declared ``order_by`` and then the
-        primary key, and lose their reference back to the parent, as a
-        record's collection always has.
+        primary key, and keep their reference to the parent: a row that is
+        part of a record names it, and a rule on the row reads it there.
         """
 
         field = self.model.entity(entity_name).field(field_name)
@@ -1714,7 +1714,7 @@ class SQLAlchemyRepository:
         )
         grouped: dict[Any, list[dict[str, Any]]] = {}
         for child in children:
-            grouped.setdefault(child.pop(inverse_name), []).append(child)
+            grouped.setdefault(child[inverse_name], []).append(child)
         return grouped
 
 _RANK = "__tide_rank"
