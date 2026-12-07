@@ -566,6 +566,25 @@ class Repository(Protocol):
         """
         ...
 
+    def calculate(
+        self,
+        entity: str,
+        identities: Sequence[Any],
+        fields: tuple[str, ...],
+        *,
+        relationships: RelationshipLoadPlan,
+    ) -> dict[Any, dict[str, Any]]:
+        """Answer calculated ``fields`` for the stored rows ``identities`` name.
+
+        Each field is one the compiler marked ``queryable.database``: it
+        folds rows its record does not hold, so it is answered where those
+        rows are -- for the stored row, over the related rows the plan's
+        entity criteria admit, however many there are. No related row comes
+        back, only the answers, keyed by identity; an identity that is not
+        stored is absent.
+        """
+        ...
+
     def exists(self, entity: str, identity: Any) -> bool: ...
 
     def unique_conflict(

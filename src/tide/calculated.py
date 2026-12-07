@@ -58,17 +58,34 @@ class CalculationStep:
 
 
 @dataclass(frozen=True, slots=True)
+class AssociatedRows:
+    """An associated collection a calculated field folds.
+
+    Its rows are the target's own, found by the reference that points back:
+    every ``target`` row whose ``inverse`` names the root row's ``key``.
+    """
+
+    field: str
+    target: str
+    inverse: str
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
 class CalculatedField:
     """A queryable calculated field of one entity, ready to be worked out.
 
     ``walks`` are the reference chains its expression reaches through, each
     to be loaded onto a copy of the row first; ``steps`` are the calculated
     fields it is built from, innermost first, ending with the field itself.
+    ``collections`` are the associated rows the database answers it from:
+    a store holding plain rows lays them on a copy of the row first.
     """
 
     name: str
     walks: tuple[Walk, ...]
     steps: tuple[CalculationStep, ...]
+    collections: tuple[AssociatedRows, ...] = ()
 
 
 def calculated_fields(
@@ -96,6 +113,15 @@ def calculated_fields(
                 name=field.name,
                 walks=tuple(dict.fromkeys(hops for hops, _name in reads)),
                 steps=tuple(steps),
+                collections=tuple(
+                    AssociatedRows(
+                        field=str(name),
+                        target=str(target),
+                        inverse=str(entity.fields[str(name)].metadata["inverse"]),
+                        key=entity.primary_key.name,
+                    )
+                    for name, target in shape.get("collections", ())
+                ),
             )
         )
     return tuple(result)

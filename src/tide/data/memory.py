@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from threading import RLock, get_ident
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from tide.calculated import calculate
+from tide.calculated import CalculatedField, calculate
 from tide.compiler.expressions import evaluate_expression
 from tide.data.repository import (
     DeleteCollection,
@@ -216,6 +216,9 @@ class InMemoryRepository:
             # identities.
             for record in records:
                 subject = dict(record)
+                self._derive_associated(
+                    subject, relationships.calculated, relationships
+                )
                 for field in relationships.calculated:
                     for walk in field.walks:
                         self._follow(subject, walk, relationships)
@@ -440,6 +443,64 @@ class InMemoryRepository:
                 for criteria in row_criteria
             )
         }
+
+    @scoped(writes=False)
+    def calculate(
+        self,
+        entity: str,
+        identities: Sequence[Any],
+        fields: tuple[str, ...],
+        *,
+        relationships: RelationshipLoadPlan,
+    ) -> dict[Any, dict[str, Any]]:
+        wanted = [
+            field for field in relationships.calculated if field.name in fields
+        ]
+        result: dict[Any, dict[str, Any]] = {}
+        with self._lock:
+            stored = self._records.get(entity, {})
+            for identity in dict.fromkeys(identities):
+                row = stored.get(identity)
+                if row is None:
+                    continue
+                subject = deepcopy(dict(row))
+                self._derive_associated(subject, wanted, relationships)
+                result[identity] = {
+                    field.name: calculate(field, subject) for field in wanted
+                }
+        return result
+
+    def _derive_associated(
+        self,
+        subject: dict[str, Any],
+        fields: Sequence[CalculatedField],
+        plan: RelationshipLoadPlan,
+    ) -> None:
+        """Lay the associated rows ``fields`` fold onto ``subject``.
+
+        They are the target's own rows that point back at this one -- what
+        the SQL adapter's subquery counts -- held to the target's read
+        criteria and never capped: only the answer leaves here.
+        """
+
+        for associated in {
+            collection for field in fields for collection in field.collections
+        }:
+            owner = subject.get(associated.key)
+            subject[associated.field] = [
+                deepcopy(dict(row))
+                for row in self._records.get(associated.target, {}).values()
+                if owner is not None
+                and row.get(associated.inverse) == owner
+                and all(
+                    bool(
+                        evaluate_expression(
+                            criteria, row, parameters=plan.criteria_parameters
+                        )
+                    )
+                    for criteria in plan.criteria_for_entity(associated.target)
+                )
+            ]
 
     @scoped(writes=False)
     def exists(self, entity: str, identity: Any) -> bool:

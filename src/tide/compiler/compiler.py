@@ -4095,6 +4095,12 @@ def _queryable_shapes(
             target = entities.get(str(collection.target))
             if target is None:
                 return f"{path!r} does not reach an entity"
+            if not collection.inverse:
+                return (
+                    f"it counts {name!r}, which declares no inverse: nothing "
+                    f"on a {target.entity} row says which {entity.entity} it "
+                    "belongs to"
+                )
             collections.append((name, target.entity))
             if not rest:
                 continue

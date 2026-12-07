@@ -2472,12 +2472,14 @@ class RecordsService:
         )
         if shape is None:
             return True
+        # Walked to, or counted: a count of invoices tells about invoices.
+        targets = [target for hops, _terminal in shape["reads"] for _hop, target in hops]
+        targets.extend(target for _field, target in shape.get("collections", ()))
         return all(
             self.security.can_access_entity(
                 self.model.entity(str(target)), "read", context
             )
-            for hops, _terminal in shape["reads"]
-            for _hop, target in hops
+            for target in targets
         )
 
     def _calculated_fields(self, entity: NormalizedEntity) -> tuple[CalculatedField, ...]:
@@ -2563,10 +2565,63 @@ class RecordsService:
             for node in holders:
                 reached = loaded[(target, node[hop])]
                 node[hop] = dict(reached) if reached is not None else None
+        self._lay_database_answers(entity, readable, subjects, context)
         for values, subject in zip(resolved, subjects):
             for field in readable:
-                values[field.name] = calculate(field, subject)
+                values[field.name] = calculate(
+                    field, subject, database_answered=True
+                )
         return resolved
+
+    def _lay_database_answers(
+        self,
+        entity: NormalizedEntity,
+        fields: Sequence[CalculatedField],
+        subjects: Sequence[dict[str, Any]],
+        context: RequestContext,
+    ) -> None:
+        """Put the database's answers on ``subjects``, one ask for them all.
+
+        A field counting rows its record does not hold is answered for the
+        stored row by the repository; the rest of the field, and every
+        field built from it, is then worked out on the subject as usual.
+        """
+
+        answered = tuple(
+            dict.fromkeys(
+                step.name
+                for field in fields
+                for step in field.steps
+                if step.database and not step.prefix
+            )
+        )
+        if not answered:
+            return
+        key = _primary_key(entity)
+        plan = RelationshipLoadPlan(
+            entity_criteria=self._entity_read_criteria(),
+            calculated=self._calculated_fields(entity),
+            criteria_parameters=self.security.policy_parameters(context),
+        )
+        answers = self.repository.calculate(
+            entity.name,
+            [subject[key] for subject in subjects if subject.get(key) is not None],
+            answered,
+            relationships=plan,
+        )
+        for subject in subjects:
+            found = answers.get(subject.get(key), {})
+            for name in answered:
+                subject[name] = found.get(name)
+
+    def _entity_read_criteria(self) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """Every entity's read criteria for this principal, as a plan carries them."""
+
+        return tuple(
+            (candidate, read_criteria)
+            for candidate in self.model.entities
+            if (read_criteria := self.security.row_criteria(candidate, "read"))
+        )
 
     def _relationship_plan(
         self,
@@ -2664,14 +2719,9 @@ class RecordsService:
             visit(entity_name, operations, True)
             if set(loads) == before:
                 break
-        entity_criteria = tuple(
-            (candidate, read_criteria)
-            for candidate in self.model.entities
-            if (read_criteria := self.security.row_criteria(candidate, "read"))
-        )
         return RelationshipLoadPlan(
             loads=tuple(loads.values()),
-            entity_criteria=entity_criteria,
+            entity_criteria=self._entity_read_criteria(),
             calculated=self._calculated_fields(self.model.entity(entity_name)),
             criteria_paths=declared_walks,
             criteria_parameters=self.security.policy_parameters(context),
@@ -3089,20 +3139,29 @@ def _expression_paths(expression: str) -> tuple[tuple[str, ...], ...]:
 def _virtual_collection_edges(
     model: ApplicationModel, entity: NormalizedEntity
 ) -> set[tuple[str, str]]:
-    """Every (entity, collection) this entity's virtual calculated fields
-    pass through, however many levels down."""
+    """Every owned (entity, collection) this entity's virtual calculated
+    fields pass through, however many levels down.
 
-    return _criteria_collection_edges(
-        model,
-        entity.name,
-        [
-            dependency
-            for field in entity.fields.values()
-            if (field.metadata.get("computed") or {}).get("materialization")
-            == "virtual"
-            for dependency in field.dependencies
-        ],
-    )
+    An associated collection is not among them: a field counting one is
+    answered by the repository (``Repository.calculate``), and no rows of
+    it are read to show the field.
+    """
+
+    return {
+        (source, name)
+        for source, name in _criteria_collection_edges(
+            model,
+            entity.name,
+            [
+                dependency
+                for field in entity.fields.values()
+                if (field.metadata.get("computed") or {}).get("materialization")
+                == "virtual"
+                for dependency in field.dependencies
+            ],
+        )
+        if collection_is_owned(model.entity(source).fields[name])
+    }
 
 
 def _policy_collection_edges(

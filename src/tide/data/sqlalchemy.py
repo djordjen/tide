@@ -905,6 +905,51 @@ class SQLAlchemyRepository:
         return result
 
     @scoped(writes=False)
+    def calculate(
+        self,
+        entity: str,
+        identities: Sequence[Any],
+        fields: tuple[str, ...],
+        *,
+        relationships: RelationshipLoadPlan,
+    ) -> dict[Any, dict[str, Any]]:
+        """Answer the fields with one statement per batch of rows.
+
+        Each is the correlated subquery a sort or a filter by it orders and
+        compares, so the value a person reads is the value those answer.
+        """
+
+        wanted = list(dict.fromkeys(identities))
+        if not wanted or not fields:
+            return {}
+        normalized = self.model.entity(entity)
+        table = self.table(entity)
+        key = table.c[_primary_key(normalized)]
+        resolve = self._field_resolver(
+            entity, table, relationships, relationships.criteria_parameters
+        )
+        answers = []
+        for index, name in enumerate(fields):
+            expression = resolve(name)
+            if expression is None or name in table.c:
+                raise QueryTranslationError(
+                    f"field {entity}.{name} is not a calculated field to answer"
+                )
+            # Typed by the translator as the field declares it: a sort and a
+            # filter compare the same value.
+            answers.append(expression.label(f"tide_answer_{index}"))
+        result: dict[Any, dict[str, Any]] = {}
+        with self._reading() as connection:
+            for start in range(0, len(wanted), BATCH_IDENTITY_LIMIT):
+                batch = wanted[start : start + BATCH_IDENTITY_LIMIT]
+                statement = select(key, *answers).where(key.in_(batch))
+                for row in connection.execute(statement):
+                    result[row[0]] = {
+                        name: row[index + 1] for index, name in enumerate(fields)
+                    }
+        return result
+
+    @scoped(writes=False)
     def exists(self, entity: str, identity: Any) -> bool:
         table = self.table(entity)
         primary_key = _primary_key(self.model.entity(entity))
