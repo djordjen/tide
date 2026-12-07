@@ -8,10 +8,12 @@ import shutil
 from typing import Any, get_args
 
 import pytest
+import yaml
 from textual.containers import Horizontal
 from textual.pilot import Pilot
 from textual.widgets import Button, DataTable, Input, Select, Static, TextArea, Tree
 
+from invoicing_variants import rewritten_project
 from textual_support import press_button, wait_until
 from tide.cli import main
 from tide.development import DesignerDocumentReference, StudioError, StudioService
@@ -588,13 +590,20 @@ def test_studio_service_manages_tabs_collections_and_action_bars_in_memory() -> 
         for collection in structure.available_collections
         if collection.name == "lines"
     )
-    assert available.inline_views == ("sales.InvoiceLine.inline_edit",)
+    assert available.related is False
+    assert available.views == ("sales.InvoiceLine.inline_edit",)
     changed = service.add_view_collection(
         form,
         "lines",
         "sales.InvoiceLine.inline_edit",
     )
     assert changed.valid
+    # Rows the invoice owns: an inline editor, with its action bar.
+    assert yaml.safe_load(service.document(form).source)["layout"][-1] == {
+        "collection": "lines",
+        "view": "sales.InvoiceLine.inline_edit",
+        "actions": ["add", "apply", "remove"],
+    }
 
     with pytest.raises(StudioError, match="duplicate"):
         service.set_view_action_order(form, "record", ("save", "save"))
@@ -1603,6 +1612,62 @@ def test_textual_studio_manages_tabs_and_action_order_in_memory() -> None:
 
     asyncio.run(exercise())
     assert _source_state(INVOICING) == before
+
+
+def test_textual_studio_adds_a_related_list_through_the_layout_dialog(
+    tmp_path: Path,
+) -> None:
+    """The dialog offers the customer's invoices as a list and writes one.
+
+    The view picker holds the invoice browse, not an inline editor, and the
+    section added carries no action bar -- the shape the compiler requires.
+    """
+
+    project = rewritten_project(
+        tmp_path,
+        (
+            (
+                "views/crm/customer-edit.yaml",
+                "  - collection: invoices\n    view: sales.Invoice.browse\n",
+                "",
+            ),
+        ),
+    )
+    app = StudioApp(StudioService(project))
+
+    async def exercise() -> None:
+        async with app.run_test(size=(150, 52)) as pilot:
+            await pilot.pause()
+            await _select_view(pilot, app, "crm.Customer.edit")
+            await press_button(pilot, "#manage-view-layout")
+            await _wait_until(
+                pilot,
+                lambda: isinstance(app.screen, StudioLayoutScreen)
+                and len(app.screen.query("#studio-layout-collection-view")) == 1,
+            )
+            layout = app.screen
+            assert isinstance(layout, StudioLayoutScreen)
+            layout.query_one("#studio-layout-collection", Select).value = "invoices"
+            view = layout.query_one("#studio-layout-collection-view", Select)
+            await _wait_until(
+                pilot,
+                lambda: view.value == "sales.Invoice.browse"
+                and not layout.query_one(
+                    "#studio-layout-add-collection", Button
+                ).disabled,
+            )
+            await press_button(pilot, "#studio-layout-add-collection")
+            await _wait_until(
+                pilot, lambda: not isinstance(app.screen, StudioLayoutScreen)
+            )
+
+            assert app.state.valid
+            diff = app.query_one("#source-preview", TextArea).text
+            assert "+  - collection: invoices" in diff
+            assert "+    view: sales.Invoice.browse" in diff
+            assert "+    actions" not in diff
+
+    asyncio.run(exercise())
 
 
 def test_textual_studio_previews_selected_role_and_terminal_size() -> None:

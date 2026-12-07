@@ -223,23 +223,25 @@ def available_view_collections(
         target = metadata.get("target")
         if name in used or metadata.get("type") != "collection" or not target:
             continue
-        if collection_is_associated(field):
-            # Not rows of the record: an inline editor of them does not
-            # compile here. Its section names a browse of the target.
-            continue
-        inline_views = tuple(
+        # Not rows of the record: an inline editor of them does not compile
+        # there, so an associated collection's section names a browse of the
+        # target -- a list of records edited as records of their own.
+        related = collection_is_associated(field)
+        kind = "browse" if related else "inline_edit"
+        views = tuple(
             view.name
             for view in model.views.values()
-            if view.kind == "inline_edit" and view.entity == target
+            if view.kind == kind and view.entity == target
         )
-        if not inline_views:
+        if not views:
             continue
         available.append(
             StudioViewAvailableCollection(
                 name=name,
                 label=view_field_label(name, field),
                 target_entity=str(target),
-                inline_views=inline_views,
+                related=related,
+                views=views,
             )
         )
     return tuple(available)

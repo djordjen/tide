@@ -168,12 +168,20 @@ class StudioViewSection(StudioModel):
 
 
 class StudioViewAvailableCollection(StudioModel):
-    """One unused collection field and its compatible inline editor views."""
+    """One unused collection field and the views its section may name.
+
+    ``related`` says which kind of section it would be. Rows the record owns
+    (a collection with ``cascade``) are edited in place, so ``views`` are the
+    target's inline editors; an associated collection is a list of records of
+    their own, so ``views`` are the target's browse views and the section has
+    no action bar.
+    """
 
     name: str
     label: str
     target_entity: str
-    inline_views: tuple[str, ...]
+    related: bool
+    views: tuple[str, ...]
 
 
 class StudioViewStructure(StudioModel):

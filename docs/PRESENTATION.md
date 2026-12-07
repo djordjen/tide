@@ -466,9 +466,10 @@ sorts, filters and pages them on the server, and opens a row as a record of
 its own. The web renderer's list is described in `WEB-UI.md`.
 
 Studio's **Layout…** dialog edits that same shared contract. It assigns/clears
-tabs, moves complete group or collection sections, adds an unused owned
-collection only with a compatible inline view (a related list offers no
-action bar), removes only the view placement, and edits
+tabs, moves complete group or collection sections, adds an unused collection
+-- an owned one with a compatible inline view and its action bar, an
+associated one as a related list naming a browse of its target and no action
+bar -- removes only the view placement, and edits
 record/collection action sequences. These operations are still bounded,
 compiler-validated, undoable, diffed, and persisted only through the approved
 Designer save boundary.

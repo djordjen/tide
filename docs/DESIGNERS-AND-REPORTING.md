@@ -268,8 +268,10 @@ use the same bounded commands, history, diff, compile, and approved-save path.
 
 The next structural slice is also executable. The **Layout…** dialog treats
 groups and collections as one ordered section track, assigns shared portable
-tab labels, adds unused collection fields only when a compatible inline editor
-exists, and removes collection placements without deleting entity fields. It
+tab labels, adds unused collection fields -- rows the record owns with a
+compatible inline editor, an associated collection as a related list over a
+browse of its target -- and removes collection placements without deleting
+entity fields. It
 also edits the ordered record action bar (`cancel`, `save`, and domain actions)
 and each collection action bar (`add`, `apply`, `remove`). The Textual runtime
 renders declared tabs and button order, while absent metadata keeps generated

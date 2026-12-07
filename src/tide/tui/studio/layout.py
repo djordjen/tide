@@ -38,7 +38,7 @@ class StudioLayoutEdit:
     label: str | None = None
     offset: Literal[-1, 1] | None = None
     collection: str | None = None
-    inline_view: str | None = None
+    view: str | None = None
     bar_key: str | None = None
     actions: tuple[str, ...] = ()
 
@@ -148,14 +148,16 @@ class StudioLayoutScreen(ModalScreen[StudioLayoutEdit | None]):
                     variant="warning",
                 )
             yield Static(
-                "Add an unused collection with a compatible inline editor",
+                "Add an unused collection: owned rows get an inline editor, "
+                "related records a list",
                 classes="studio-layout-help",
             )
             with Horizontal(classes="studio-layout-row"):
                 yield Select[str](
                     tuple(
                         (
-                            f"{collection.label} · {collection.target_entity}",
+                            f"{collection.label} · {collection.target_entity}"
+                            + (" · list" if collection.related else ""),
                             collection.name,
                         )
                         for collection in self.structure.available_collections
@@ -166,9 +168,9 @@ class StudioLayoutScreen(ModalScreen[StudioLayoutEdit | None]):
                 )
                 yield Select[str](
                     (),
-                    prompt="Inline editor view",
+                    prompt="Collection view",
                     allow_blank=True,
-                    id="studio-layout-inline-view",
+                    id="studio-layout-collection-view",
                 )
                 yield Button(
                     "Add collection",
@@ -289,13 +291,13 @@ class StudioLayoutScreen(ModalScreen[StudioLayoutEdit | None]):
             )
         elif button_id == "studio-layout-add-collection":
             collection = self.query_one("#studio-layout-collection", Select).value
-            inline_view = self.query_one("#studio-layout-inline-view", Select).value
-            if collection is not Select.NULL and inline_view is not Select.NULL:
+            view = self.query_one("#studio-layout-collection-view", Select).value
+            if collection is not Select.NULL and view is not Select.NULL:
                 self.dismiss(
                     StudioLayoutEdit(
                         operation="add_collection",
                         collection=str(collection),
-                        inline_view=str(inline_view),
+                        view=str(view),
                     )
                 )
         elif button_id in {
@@ -359,30 +361,27 @@ class StudioLayoutScreen(ModalScreen[StudioLayoutEdit | None]):
             ),
             None,
         )
-        inline_selector = self.query_one("#studio-layout-inline-view", Select)
+        view_selector = self.query_one("#studio-layout-collection-view", Select)
         collection_key = collection.name if collection is not None else None
         if collection_key != self._active_collection:
             self._active_collection = collection_key
-            previous_inline = inline_selector.value
-            inline_selector.set_options(
-                tuple(
-                    (name, name)
-                    for name in (collection.inline_views if collection else ())
-                )
+            previous_view = view_selector.value
+            view_selector.set_options(
+                tuple((name, name) for name in (collection.views if collection else ()))
             )
-            inline_selector.value = (
-                previous_inline
+            view_selector.value = (
+                previous_view
                 if collection
-                and previous_inline is not Select.NULL
-                and str(previous_inline) in collection.inline_views
+                and previous_view is not Select.NULL
+                and str(previous_view) in collection.views
                 else (
-                    collection.inline_views[0]
-                    if collection and collection.inline_views
+                    collection.views[0]
+                    if collection and collection.views
                     else Select.NULL
                 )
             )
         self.query_one("#studio-layout-add-collection", Button).disabled = not bool(
-            collection and inline_selector.value is not Select.NULL
+            collection and view_selector.value is not Select.NULL
         )
 
         bar_key, actions, allowed = self._action_bar()

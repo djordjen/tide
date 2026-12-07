@@ -356,10 +356,56 @@ def test_studio_offers_no_action_bar_on_a_related_section() -> None:
     assert invoices.available_actions == ()
 
 
+def test_studio_offers_a_related_list_for_an_unused_associated_collection(
+    tmp_path: Path,
+) -> None:
+    """The Layout dialog adds the customer's invoices back as a list.
+
+    The offer names the target's browse views and is marked related, and the
+    section it writes is the one the compiler asks for: the collection and
+    the browse, with no action bar.
+    """
+
+    import yaml
+
+    from tide.development import DesignerDocumentReference, StudioService
+
+    project = rewritten_project(tmp_path, ((CUSTOMER_EDIT, SECTION, ""),))
+    form = DesignerDocumentReference(kind="view", name="crm.Customer.edit")
+    service = StudioService(project)
+
+    structure = service.view_structure(form)
+    offered = {
+        collection.name: collection for collection in structure.available_collections
+    }
+    assert offered["invoices"].related is True
+    assert offered["invoices"].views == ("sales.Invoice.browse",)
+
+    changed = service.add_view_collection(form, "invoices", "sales.Invoice.browse")
+
+    assert changed.valid, changed
+    layout = yaml.safe_load(service.document(form).source)["layout"]
+    assert layout[-1] == {"collection": "invoices", "view": "sales.Invoice.browse"}
+    invoices = next(
+        section
+        for section in service.view_structure(form).sections
+        if section.collection == "invoices"
+    )
+    assert invoices.actions == ()
+    assert "invoices" not in {
+        collection.name
+        for collection in service.view_structure(form).available_collections
+    }
+
+
 def test_studio_offers_an_inline_editor_only_for_rows_the_record_owns(
     tmp_path: Path,
 ) -> None:
-    from tide.development import DesignerDocumentReference, StudioService
+    from tide.development import (
+        DesignerDocumentReference,
+        StudioError,
+        StudioService,
+    )
 
     project = rewritten_project(tmp_path, ((CUSTOMER_EDIT, SECTION, ""),))
     # An inline editor of invoices exists -- the shape that used to be
@@ -372,11 +418,17 @@ def test_studio_offers_an_inline_editor_only_for_rows_the_record_owns(
         encoding="utf-8",
     )
     compile_project(project)
+    form = DesignerDocumentReference(kind="view", name="crm.Customer.edit")
+    service = StudioService(project)
 
-    structure = StudioService(project).view_structure(
-        DesignerDocumentReference(kind="view", name="crm.Customer.edit")
+    invoices = next(
+        collection
+        for collection in service.view_structure(form).available_collections
+        if collection.name == "invoices"
     )
 
-    assert "invoices" not in {
-        collection.name for collection in structure.available_collections
-    }
+    # Offered as a list, never as an editor of rows the customer does not own.
+    assert invoices.views == ("sales.Invoice.browse",)
+    with pytest.raises(StudioError, match="browse view of sales.Invoice"):
+        service.add_view_collection(form, "invoices", "sales.Invoice.inline_edit")
+    assert not service.state.dirty

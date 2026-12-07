@@ -1286,11 +1286,11 @@ class StudioApp(App[None]):
                 )
                 message = f"Removed {selected.label if selected else 'collection'}"
             elif edit.operation == "add_collection":
-                assert edit.collection is not None and edit.inline_view is not None
+                assert edit.collection is not None and edit.view is not None
                 self.state = self.service.add_view_collection(
                     target,
                     edit.collection,
-                    edit.inline_view,
+                    edit.view,
                 )
                 message = f"Added collection {edit.collection}"
             else:

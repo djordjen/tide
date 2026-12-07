@@ -884,9 +884,14 @@ class StudioService:
         self,
         target: DesignerDocumentReference,
         collection_name: str,
-        inline_view: str,
+        view: str,
     ) -> StudioSessionState:
-        """Append an unused collection field with a compatible inline view."""
+        """Append an unused collection field with a view its section may name.
+
+        Rows the record owns get an inline editor and its action bar; an
+        associated collection gets a related list -- a browse of the target
+        and no action bar, the shape the compiler requires of it.
+        """
 
         structure = self.view_structure(target)
         available = {
@@ -896,10 +901,14 @@ class StudioService:
         collection = available.get(collection_name)
         if collection is None:
             raise StudioError(f"view collection {collection_name!r} is not available")
-        if inline_view not in collection.inline_views:
+        if view not in collection.views:
+            kind = "a browse view" if collection.related else "an inline editor view"
             raise StudioError(
-                f"{inline_view!r} is not an inline view for {collection.target_entity}"
+                f"{view!r} is not {kind} of {collection.target_entity}"
             )
+        section: dict[str, Any] = {"collection": collection_name, "view": view}
+        if not collection.related:
+            section["actions"] = ["add", "apply", "remove"]
         content = self._session.document(target)
         document = load_studio_yaml(content.file, content.content)
         layout = document.get("layout") if isinstance(document, Mapping) else None
@@ -910,11 +919,7 @@ class StudioService:
                 target=target,
                 path=("layout",),
                 index=len(layout),
-                value={
-                    "collection": collection_name,
-                    "view": inline_view,
-                    "actions": ["add", "apply", "remove"],
-                },
+                value=section,
             )
         )
         self._state = self._build_state(self._session, snapshot)

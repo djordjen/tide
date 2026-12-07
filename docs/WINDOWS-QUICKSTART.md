@@ -151,7 +151,8 @@ operation so the resolved structure and exact diff refresh immediately.
 
 For a form view, choose **Layout…** to edit the complete shared presentation
 track. You can assign or clear tab labels, move whole group/collection sections,
-add an unused collection with a compatible inline editor, remove only its view
+add an unused collection (owned rows with a compatible inline editor, related
+records as a list over one of their browse views), remove only its view
 placement, and order the record or collection action buttons. The dialog closes
 after one operation so Studio can recompile and show the exact diff. Save the
 candidate, close Studio, and run `start.bat demo` to test the resulting tabs and
