@@ -359,6 +359,24 @@ describe("a view's named filter on the wire", () => {
     expect(bodies[1]).toEqual({ field: "status", filters: [] })
   })
 
+  it("rides a related list's distinct ask on the edge, and only then", async () => {
+    // A related list's funnel is drawn from one owner's rows: the edge
+    // travels, never an expression -- and an ordinary browse sends no key.
+    const bodies = capture()
+    const api = new TideApi("token")
+    const edge = { entity: "crm.Customer", field: "invoices", identity: 4 }
+
+    await api.distinct(view, "status", [], null, edge)
+    await api.distinct(view, "status", [], chosen, null)
+
+    expect(bodies[0]).toEqual({ field: "status", filters: [], related: edge })
+    expect(bodies[1]).toEqual({
+      field: "status",
+      filters: [],
+      named_filter: chosen,
+    })
+  })
+
   it("rides an export as the name alone, the view being already there", async () => {
     const bodies = capture()
     const api = new TideApi("token")

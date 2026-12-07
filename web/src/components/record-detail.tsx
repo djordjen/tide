@@ -28,6 +28,7 @@ import {
 import { EditableCollection } from "@/components/editable-collection"
 import { RecordConflictReview } from "@/components/record-conflict-review"
 import { RecordHistory } from "@/components/record-history"
+import { RelatedCollection } from "@/components/related-collection"
 import {
   RecordFormEditor,
 } from "@/components/record-form-editor"
@@ -106,6 +107,8 @@ import { cn } from "@/lib/utils"
 interface RecordDetailProps {
   api: TideApi
   application: string
+  /** Who is signed in; names the layouts a person arranges here. */
+  principal: string
   view: TideBrowsePresentation
   form: TideFormPresentation
   forms: TidePresentationManifest["forms"]
@@ -240,6 +243,7 @@ class RecordActionExecutionError extends Error {
 export function RecordDetail({
   api,
   application,
+  principal,
   view,
   form,
   forms,
@@ -276,7 +280,20 @@ export function RecordDetail({
     staleTime: 15_000,
     placeholderData: keepPreviousData,
   })
-  const tabs = useMemo(() => formTabs(form.sections), [form.sections])
+  // A related list names its owner, and a record not yet saved has no
+  // identity to name -- so on a create form there is nothing to list, and
+  // a tab that held only such a list is no tab at all.
+  const presentSections = useMemo(
+    () =>
+      form.sections.filter(
+        (section) =>
+          section.kind !== "collection" ||
+          section.source !== "related" ||
+          (mode === "update" && identity !== null),
+      ),
+    [form.sections, identity, mode],
+  )
+  const tabs = useMemo(() => formTabs(presentSections), [presentSections])
   const [selectedTab, setSelectedTab] = useState(tabs[0] ?? "")
   // Which collection's tab is open in the panel below the record. Null means
   // "the first one"; the choice survives Previous/Next inside one form and
@@ -1076,10 +1093,10 @@ export function RecordDetail({
 
   const visibleSections =
     tabs.length > 0
-      ? form.sections.filter(
+      ? presentSections.filter(
           (section) => (section.tab ?? "General") === selectedTab,
         )
-      : form.sections
+      : presentSections
   // With no declared tabs, collections leave the record card for their own
   // tabbed panel below it: the record's fields keep the full card width, and
   // a second collection is a visible tab rather than more page. A YAML tab
@@ -1147,6 +1164,25 @@ export function RecordDetail({
     section: TidePresentationFormCollection,
     withHeading: boolean,
   ) {
+    if (section.source === "related") {
+      // Not the record's rows: a list of its own, asked for by edge,
+      // never drafted and never saved with the record.
+      return (
+        <RelatedCollection
+          key={`related-${section.name}`}
+          api={api}
+          application={application}
+          principal={principal}
+          ownerView={form.view}
+          ownerEntity={form.entity}
+          identity={identity}
+          section={section}
+          views={views}
+          editing={editorActive}
+          heading={withHeading}
+        />
+      )
+    }
     if (
       editorActive &&
       (mode === "create" || record) &&

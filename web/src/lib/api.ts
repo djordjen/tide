@@ -20,6 +20,7 @@ import type {
   TideRecordPage,
   TideRecordSnapshot,
   TideReferenceSelectionResult,
+  TideRelatedSource,
   TideReportDocument,
   TideAttachmentDownload,
   TideAttachmentValue,
@@ -570,7 +571,9 @@ export class TideApi {
   }
 
   query(
-    view: TideBrowsePresentation,
+    // A browse, or a related list: anything that knows where its rows are
+    // asked for.
+    view: Pick<TideBrowsePresentation, "query_path">,
     query: TideQueryInput,
     signal?: AbortSignal,
   ): Promise<TideRecordPage> {
@@ -585,10 +588,11 @@ export class TideApi {
   }
 
   distinct(
-    view: TideBrowsePresentation,
+    view: Pick<TideBrowsePresentation, "resource_path">,
     field: string,
     filters: TideFilterInput[],
     namedFilter?: TideNamedFilterRef | null,
+    related?: TideRelatedSource | null,
     signal?: AbortSignal,
   ): Promise<TideDistinctResult> {
     return this.request<TideDistinctResult>(
@@ -601,6 +605,9 @@ export class TideApi {
           // The list is drawn from the rows the grid shows, so the grid's
           // named filter rides along -- as a key only when one is chosen.
           ...(namedFilter ? { named_filter: namedFilter } : {}),
+          // And a related list's rows are one owner's: the edge rides the
+          // same way, so the values offered are the values that list holds.
+          ...(related ? { related } : {}),
         }),
       },
       signal,

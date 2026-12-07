@@ -51,6 +51,7 @@ import type {
   TidePresentationFormField,
   TidePresentationManifest,
   TideRecord,
+  TideRelatedSource,
   TideSortInput,
   TideSummaryValue,
 } from "@/lib/contracts"
@@ -74,6 +75,8 @@ export interface GridColumnFilters {
   conditionsExcept: (field: string) => TideFilterInput[]
   /** The chosen named filter; every funnel's list is drawn under it. */
   namedFilter: TideNamedFilterRef | null
+  /** A related list's owner edge; every funnel's list is that owner's. */
+  related?: TideRelatedSource | null
   onApply: (field: string, filter: ColumnFilterState | null) => void
 }
 
@@ -132,6 +135,11 @@ interface TideDataGridProps {
   onSelect: (record: TideRecord) => void
   onOpen: (record: TideRecord) => void
   registerScrollReset: (reset: () => void) => void
+  /**
+   * What an empty result says. The default speaks to a browse's search
+   * box and named filter; a list with neither says its own words.
+   */
+  emptyState?: { title: string; detail: string | null }
 }
 
 export function TideDataGrid({
@@ -159,6 +167,11 @@ export function TideDataGrid({
   onSelect,
   onOpen,
   registerScrollReset,
+  emptyState = {
+    title: "No matching records",
+    detail:
+      "Change the search text or named filter. The server applied this query to the complete secured result.",
+  },
 }: TideDataGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const headerRef = useRef<HTMLDivElement>(null)
@@ -701,6 +714,7 @@ export function TideDataGrid({
                       column.name,
                     )}
                     namedFilter={columnFilters.namedFilter}
+                    related={columnFilters.related ?? null}
                     onApply={(filter) =>
                       columnFilters.onApply(column.name, filter)
                     }
@@ -749,11 +763,12 @@ export function TideDataGrid({
             <div className="flex size-11 items-center justify-center rounded-2xl bg-muted">
               <Rows3 className="size-5 text-muted-foreground" />
             </div>
-            <p className="mt-4 text-sm font-semibold">No matching records</p>
-            <p className="mt-1 max-w-sm text-xs leading-5 text-muted-foreground">
-              Change the search text or named filter. The server applied this
-              query to the complete secured result.
-            </p>
+            <p className="mt-4 text-sm font-semibold">{emptyState.title}</p>
+            {emptyState.detail ? (
+              <p className="mt-1 max-w-sm text-xs leading-5 text-muted-foreground">
+                {emptyState.detail}
+              </p>
+            ) : null}
           </div>
         ) : (
           <div

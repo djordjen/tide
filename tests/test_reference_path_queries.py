@@ -667,3 +667,94 @@ def test_the_manifest_offers_a_path_only_to_a_reader_who_may_ask(
         json={"sort": [{"field": "participant_name"}]},
     )
     assert refused.status_code == 403
+
+
+def test_a_related_list_offers_a_path_only_to_a_reader_who_may_ask(
+    tmp_path: Path,
+) -> None:
+    """A course's attendances, listed on its form, ask what the browse asks.
+
+    The related list is drawn from the attendance browse, so it must offer
+    a sort or a funnel on a path column exactly where the browse does --
+    never to a reader the query would refuse.
+    """
+    from tide.api.server import DevelopmentTokenAuthenticator, build_fastapi_app
+
+    project = _project(tmp_path)
+    course = project / "models/course.yaml"
+    course.write_text(
+        course.read_text(encoding="utf-8").replace(
+            "soft_delete: {field: gc_record}\n",
+            "soft_delete: {field: gc_record}\n"
+            "expose:\n"
+            "  rest:\n"
+            "    path: courses\n"
+            "    operations: [list, get]\n",
+        )
+        + "  attendances:\n"
+        "    type: collection\n"
+        "    target: demo.Attendance\n"
+        "    inverse: course\n",
+        encoding="utf-8",
+    )
+    (project / "views/course-edit.yaml").write_text(
+        "view: demo.Course.edit\n"
+        "entity: demo.Course\n"
+        "kind: form\n"
+        "layout:\n"
+        "  - group: Course\n"
+        "    rows:\n"
+        "      - [code]\n"
+        "  - collection: attendances\n"
+        "    view: demo.Attendance.browse\n",
+        encoding="utf-8",
+    )
+    # A form reaches the manifest through a browse a person can navigate to.
+    (project / "views/course-browse.yaml").write_text(
+        "view: demo.Course.browse\n"
+        "entity: demo.Course\n"
+        "kind: browse\n"
+        "columns: [code]\n",
+        encoding="utf-8",
+    )
+    model = compile_project(project)
+
+    def related(role: str) -> dict:
+        app = build_fastapi_app(
+            model,
+            RecordsService(model, InMemoryRepository()),
+            DevelopmentTokenAuthenticator(
+                TOKEN, Principal("api:test", roles=frozenset({role}))
+            ),
+        )
+        manifest = _rest(app, "GET", "/api/v1/_tide/presentation").json()
+        sections = manifest["forms"]["demo.Course.edit"]["sections"]
+        found: dict = next(
+            section for section in sections if section.get("name") == "attendances"
+        )
+        return found
+
+    def columns(section: dict) -> list[str]:
+        return [column["name"] for column in section["columns"]]
+
+    operator = related("operator")
+    assert operator["source"] == "related"
+    assert "participant_name" in operator["sortable_fields"]
+    assert "participant_name" in operator["filterable_fields"]
+
+    # The outsider holds no grant on participants: the column is an
+    # attendance field and is shown, but the query would refuse a sort or
+    # a filter that walks into a participant -- so neither is offered.
+    outsider = related("outsider")
+    assert "participant_name" in columns(outsider)
+    assert "participant_name" not in outsider["sortable_fields"]
+    assert "participant_name" not in outsider["filterable_fields"]
+    assert "course_type_name" in outsider["sortable_fields"]
+    assert "course_type_name" in outsider["filterable_fields"]
+
+    # The clerk may not read the surname the path ends on, so the session
+    # withholds the field itself: no column, and nothing to ask of it.
+    clerk = related("clerk")
+    assert "participant_name" not in columns(clerk)
+    assert "participant_name" not in clerk["sortable_fields"]
+    assert "course_type_name" in clerk["sortable_fields"]

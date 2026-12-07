@@ -195,6 +195,18 @@ export interface TideLookupSource {
   field: string
 }
 
+/**
+ * The related edge: one owner's associated rows, named by the owner, the
+ * collection and the owner's identity. The server turns it into its own
+ * condition and checks the owner as a direct read would, so the body
+ * carries the edge and never an expression.
+ */
+export interface TideRelatedSource {
+  entity: string
+  field: string
+  identity: number | string
+}
+
 export interface TidePresentationLookup {
   view: string
   title: string
@@ -455,6 +467,24 @@ export interface TidePresentationFormCollection {
   draft_operations?: Array<"create" | "update">
   writable?: boolean
   tab: string | null
+  /**
+   * `"related"` for an associated collection: rows that are not part of
+   * the record, listed through the target's own query with the related
+   * edge and never read off the record or sent with its save. Absent or
+   * null for rows the record owns. Optional for the version-skew reason
+   * the browse's neighbours give: an older server never says it.
+   */
+  source?: "related" | null
+  /** Where a related list asks for its rows; only with `source`. */
+  query_path?: string | null
+  /** The target's resource, for its distinct values; only with `source`. */
+  resource_path?: string | null
+  /** What a related list may sort by, by the browse's own rules. */
+  sortable_fields?: string[]
+  /** Which of its columns a funnel may constrain. */
+  filterable_fields?: string[]
+  /** The page a related list asks for -- the browse's own. */
+  page_size?: number | null
 }
 
 export type TidePresentationFormSection =
@@ -668,6 +698,8 @@ export interface TideQueryInput {
   lookup_source?: TideLookupSource
   /** The view's chosen named filter; omit entirely when none. */
   named_filter?: TideNamedFilterRef
+  /** The owner whose associated rows these are; omit entirely when none. */
+  related?: TideRelatedSource
 }
 
 export interface TideConnection {

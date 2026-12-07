@@ -16,6 +16,7 @@ import type {
   TideFilterInput,
   TideNamedFilterRef,
   TidePresentationColumn,
+  TideRelatedSource,
 } from "@/lib/contracts"
 import { formatCellValue } from "@/lib/format"
 import type { ColumnFilterState } from "@/lib/grid-query"
@@ -44,6 +45,8 @@ interface ColumnValueFilterProps {
   otherConditions: TideFilterInput[]
   /** The grid's chosen named filter, which narrows the list too. */
   namedFilter: TideNamedFilterRef | null
+  /** A related list's owner edge: the list is that owner's rows only. */
+  related?: TideRelatedSource | null
   onApply: (filter: ColumnFilterState | null) => void
 }
 
@@ -71,6 +74,7 @@ export function ColumnValueFilter({
   active,
   otherConditions,
   namedFilter,
+  related = null,
   onApply,
 }: ColumnValueFilterProps) {
   const family = funnelFamily(column.field_type)
@@ -100,6 +104,7 @@ export function ColumnValueFilter({
         column.name,
         otherConditions,
         namedFilter,
+        related,
       )
       setLoaded({ values: answer.values, truncated: answer.truncated })
       // No filter means everything is chosen; an applied one arrives as

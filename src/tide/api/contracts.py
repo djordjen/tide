@@ -754,18 +754,36 @@ class TidePresentationFormCollection(BaseModel):
     collection, whose rows arrive inside the record."""
     query_path: str | None = Field(default=None, pattern=r"^/")
     resource_path: str | None = Field(default=None, pattern=r"^/")
+    sortable_fields: tuple[str, ...] = ()
+    filterable_fields: tuple[str, ...] = ()
+    page_size: int | None = Field(default=None, ge=1, le=500)
+    """What a related list may be sorted and column-filtered by, and how many
+    rows a page asks for -- the browse's own rules, over its columns here.
+    Empty and absent for an owned collection, whose rows are all in hand."""
 
     @model_validator(mode="after")
     def editor_configuration_is_consistent(
         self,
     ) -> TidePresentationFormCollection:
         if self.source == "related":
-            if self.query_path is None or self.resource_path is None:
-                raise ValueError("a related collection names its query paths")
+            if (
+                self.query_path is None
+                or self.resource_path is None
+                or self.page_size is None
+            ):
+                raise ValueError(
+                    "a related collection names its query paths and page size"
+                )
             if self.writable or self.fields or self.actions or self.draft_operations:
                 raise ValueError("a related collection is not edited in place")
-        elif self.query_path is not None or self.resource_path is not None:
-            raise ValueError("only a related collection names query paths")
+        elif (
+            self.query_path is not None
+            or self.resource_path is not None
+            or self.page_size is not None
+            or self.sortable_fields
+            or self.filterable_fields
+        ):
+            raise ValueError("only a related collection is queried as a list")
         editor_names = {
             field_name
             for group in self.groups

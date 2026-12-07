@@ -163,6 +163,7 @@ def build_presentation_manifest(
                 exposures,
                 view=None,
                 base_path=base_path,
+                path_readable=path_readable,
             )
             if form is not None:
                 forms[form.view] = form
@@ -306,6 +307,7 @@ def build_presentation_manifest(
             exposures,
             view=candidate,
             base_path=base_path,
+            path_readable=path_readable,
         )
         if form is None:
             continue
@@ -389,6 +391,7 @@ def _form_contract(
     *,
     view: ResolvedView | None,
     base_path: str,
+    path_readable: Callable[[str, str], bool] | None = None,
 ) -> TideFormPresentation | None:
     capabilities = session.entities.get(entity.name)
     exposure = exposures.get(entity.name)
@@ -465,6 +468,7 @@ def _form_contract(
                 session,
                 exposures,
                 base_path=base_path,
+                path_readable=path_readable,
             )
             if related is not None:
                 sections.append(related)
@@ -646,6 +650,7 @@ def _related_section_contract(
     exposures: Mapping[str, RestExposure],
     *,
     base_path: str,
+    path_readable: Callable[[str, str], bool] | None = None,
 ) -> TidePresentationFormCollection | None:
     """An associated collection's section: a read-only list of its rows.
 
@@ -710,6 +715,19 @@ def _related_section_contract(
         source="related",
         query_path=f"{root_path}/_query",
         resource_path=root_path,
+        # The browse's own rules over the columns shown here: a related
+        # list must never offer a sort or a funnel the query would refuse.
+        sortable_fields=tuple(
+            name
+            for name in browse_sortable_fields(column_names, target)
+            if _path_askable(target, name, path_readable)
+        ),
+        filterable_fields=tuple(
+            name
+            for name in browse_filterable_fields(column_names, target)
+            if _path_askable(target, name, path_readable)
+        ),
+        page_size=int(browse.data.get("settings", {}).get("page_size", 50)),
     )
 
 

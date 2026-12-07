@@ -15,9 +15,11 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from invoicing_variants import INVOICING, rewritten_project
 from tide import CompilationFailed, compile_project
+from tide.api.contracts import TidePresentationFormCollection
 from tide.api.server import DevelopmentTokenAuthenticator, build_fastapi_app
 from tide.compiler.normalized import ApplicationModel
 from tide.data import InMemoryRepository
@@ -143,6 +145,19 @@ def test_the_manifest_describes_the_invoices_as_a_related_list() -> None:
         "status",
         "total",
     ]
+    # Everything the invoice list may be asked, by the browse's own rules:
+    # `due_date` is calculated, and one value from one row, so it sorts and
+    # filters like the stored dates.
+    assert section["sortable_fields"] == [
+        "number",
+        "invoice_date",
+        "due_date",
+        "status",
+        "total",
+    ]
+    assert section["filterable_fields"] == section["sortable_fields"]
+    # The page the invoice list itself asks for.
+    assert section["page_size"] == manifest["views"]["sales.Invoice.browse"]["page_size"]
     # Read here, edited as an invoice.
     assert section["writable"] is False
     assert section["fields"] == {}
@@ -158,7 +173,82 @@ def test_an_owned_section_says_nothing_about_a_source() -> None:
     assert lines["source"] is None
     assert lines["query_path"] is None
     assert lines["resource_path"] is None
+    assert lines["sortable_fields"] == []
+    assert lines["filterable_fields"] == []
+    assert lines["page_size"] is None
     assert lines["writable"] is True
+
+
+@pytest.mark.parametrize(
+    ("case", "form", "section", "change", "words"),
+    [
+        (
+            "a related list with no page",
+            "crm.Customer.edit",
+            "invoices",
+            {"page_size": None},
+            "query paths and page size",
+        ),
+        (
+            "a related list with nowhere to ask",
+            "crm.Customer.edit",
+            "invoices",
+            {"query_path": None},
+            "query paths and page size",
+        ),
+        (
+            "a related list edited in place",
+            "crm.Customer.edit",
+            "invoices",
+            {"writable": True},
+            "not edited in place",
+        ),
+        (
+            "owned rows paged",
+            "sales.Invoice.edit",
+            "lines",
+            {"page_size": 10},
+            "only a related collection is queried as a list",
+        ),
+        (
+            "owned rows sorted by the server",
+            "sales.Invoice.edit",
+            "lines",
+            {"sortable_fields": ["description"]},
+            "only a related collection is queried as a list",
+        ),
+        (
+            "owned rows filtered by the server",
+            "sales.Invoice.edit",
+            "lines",
+            {"filterable_fields": ["description"]},
+            "only a related collection is queried as a list",
+        ),
+        (
+            "owned rows with a query path",
+            "sales.Invoice.edit",
+            "lines",
+            {"query_path": "/api/v1/invoice-lines/_query"},
+            "only a related collection is queried as a list",
+        ),
+    ],
+)
+def test_the_contract_keeps_a_list_and_an_editor_apart(
+    case: str,
+    form: str,
+    section: str,
+    change: dict[str, Any],
+    words: str,
+) -> None:
+    manifest = _manifest(compile_project(INVOICING), "sales_clerk")
+    served = _sections(manifest, form)[section]
+    # What the server sent is valid as sent, so the refusal is the change's.
+    TidePresentationFormCollection.model_validate(served)
+
+    with pytest.raises(ValidationError) as refused:
+        TidePresentationFormCollection.model_validate({**served, **change})
+
+    assert words in str(refused.value), case
 
 
 def test_related_columns_are_the_ones_the_principal_may_read(

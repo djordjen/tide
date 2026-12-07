@@ -1226,6 +1226,7 @@ export function BrowseWorkspace({
       <RecordDetail
         api={api}
         application={application}
+        principal={principal}
         view={view}
         form={form}
         forms={forms}

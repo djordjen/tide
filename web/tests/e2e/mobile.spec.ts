@@ -134,6 +134,56 @@ test("keeps a funnel popover on screen wherever its column sits", async ({
   await page.keyboard.press("Escape")
 })
 
+test("keeps a record's related list on screen at phone width", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE)
+  await signIn(page)
+  await page
+    .getByRole("combobox", { name: "Current workspace" })
+    .selectOption("crm.Customer.browse")
+  await page
+    .getByRole("row", { name: /MORA/ })
+    .getByText("MORA", { exact: true })
+    .click()
+  await page.getByRole("button", { name: "Open" }).click()
+  await expect(
+    page.getByRole("heading", { level: 1, name: /MORA/ }),
+  ).toBeVisible()
+
+  // The list scrolls its columns sideways inside itself, as the browse
+  // grid does, so what is measured is the list's frame and its chrome --
+  // the tab strip, the row count and Layout -- not the columns past the
+  // fold. A frame wider than the phone would carry its chrome off with it.
+  const panel = page.getByRole("tabpanel", { name: "Invoices" })
+  await expect(
+    panel.getByRole("row", { name: /INV-2026-0008/ }),
+  ).toBeVisible()
+  const frame = await panel.boundingBox()
+  expect(frame, "related list frame").not.toBeNull()
+  expect(frame!.x).toBeGreaterThanOrEqual(-0.5)
+  expect(frame!.x + frame!.width).toBeLessThanOrEqual(PHONE.width + 0.5)
+  expect(
+    await escaping(page, page.getByRole("tablist", { name: /details/ })),
+    "panel tabs",
+  ).toEqual([])
+  const layout = panel.getByRole("button", { name: "Layout" })
+  await expect(layout).toBeVisible()
+  const layoutBox = await layout.boundingBox()
+  expect(layoutBox!.x + layoutBox!.width).toBeLessThanOrEqual(
+    PHONE.width + 0.5,
+  )
+
+  // And its funnel opens on the screen, past the fold or not.
+  const status = panel.getByRole("button", { name: "Filter Status" })
+  await status.scrollIntoViewIfNeeded()
+  await status.click()
+  const values = page.getByRole("dialog", { name: "Status values" })
+  await expect(values.getByRole("checkbox", { name: "Draft" })).toBeVisible()
+  expect(await escaping(page, values), "related funnel").toEqual([])
+  await page.keyboard.press("Escape")
+})
+
 test("keeps the warning panel on screen at phone width", async ({ page }) => {
   await page.setViewportSize(PHONE)
   await signIn(page)

@@ -458,9 +458,12 @@ entity, not rows of the record, so its section is a related list:
 ```
 
 The manifest marks it `source: "related"` and gives the target's query and
-resource paths; a renderer reads its rows through the target's own query
-with the related edge, shows the browse's columns less the inverse, and
-opens a row as a record of its own.
+resource paths, and -- from the browse it names, for this principal --
+`sortable_fields`, `filterable_fields` and `page_size`; an owned section
+carries none of them. A renderer reads its rows through the target's own
+query with the related edge, shows the browse's columns less the inverse,
+sorts, filters and pages them on the server, and opens a row as a record of
+its own. The web renderer's list is described in `WEB-UI.md`.
 
 Studio's **Layout…** dialog edits that same shared contract. It assigns/clears
 tabs, moves complete group or collection sections, adds an unused owned

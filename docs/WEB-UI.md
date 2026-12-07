@@ -339,6 +339,32 @@ asks again rather than showing the record's past without its present. The tab
 is absent -- not merely empty -- where the session does not grant the
 entity's audit permission.
 
+### Related lists
+
+A form section over an associated collection -- the customer's `invoices`,
+which are not part of the customer -- is a list of another entity's records,
+not an editor of rows the record holds. The manifest marks it `source:
+related` and gives it a `query_path`, a `resource_path`, a page size and the
+fields it may sort and filter by, all taken from the browse view the section
+names. The renderer draws it with the same grid as a browse: it asks the
+target's own query with the related edge -- the owner entity, the collection
+and the open record's identity -- so the server checks the owner as a direct
+read would and sorts, filters and pages the rows itself. The column funnels
+send the same edge, so the values a funnel offers are the ones this list
+holds. There is no search box, no named filter and no footer: v1 is sort,
+page and column filters.
+
+The rows are never read off the record and never part of its draft, so a save
+cannot carry them. A row opens as the record it is, by the modality rule:
+while the form is being edited it opens in a new tab, so the draft cannot be
+lost to a side trip, and the list asks again when the person comes back to
+the tab; while the form is only being read it opens in place, and **Close**
+walks back. A create form has no related list, because there is no owner yet
+to name, and a manifest withholds the section entirely where the principal
+could not read the collection field or list its rows. The list remembers its
+own column arrangement, apart from the target's browse, whose columns it
+does not share.
+
 ### Identity administration
 
 Where the server owns the identities (`--auth local`), a principal holding

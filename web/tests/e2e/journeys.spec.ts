@@ -233,6 +233,81 @@ test("reads the history the server kept of what it just did", async ({
 })
 
 
+test("lists a customer's invoices beside it and opens one as an invoice", async ({
+  page,
+  context,
+}) => {
+  await signIn(page)
+  await page.getByRole("button", { name: "Customers" }).click()
+  await page
+    .getByRole("row", { name: /MORA/ })
+    .getByText("MORA", { exact: true })
+    .click()
+  await page.getByRole("button", { name: "Open" }).click()
+  await expect(
+    page.getByRole("heading", { level: 1, name: /MORA/ }),
+  ).toBeVisible()
+
+  // The invoices are not part of the customer: the tab asks the invoice
+  // list's own query with the related edge, so what it shows is this
+  // customer's invoices -- and only those -- as the server pages them.
+  const tab = page.getByRole("tab", { name: "Invoices" })
+  await expect(tab).toHaveAttribute("aria-selected", "true")
+  const panel = page.getByRole("tabpanel", { name: "Invoices" })
+  for (const number of ["0002", "0005", "0008"]) {
+    await expect(
+      panel.getByRole("row", { name: new RegExp(`INV-2026-${number}`) }),
+    ).toBeVisible()
+  }
+  await expect(
+    panel.getByRole("row", { name: /INV-2026-0001/ }),
+  ).toHaveCount(0)
+  // The customer column would only ever say MORA here, so it is not shown.
+  await expect(
+    panel.getByRole("columnheader", { name: /Customer/ }),
+  ).toHaveCount(0)
+
+  // Sorted on the server: twice on Number is newest first.
+  await panel.getByRole("button", { name: "Number", exact: true }).click()
+  await panel.getByRole("button", { name: "Number", exact: true }).click()
+  await expect(panel.locator('[role="row"][data-row-index="0"]')).toContainText(
+    "INV-2026-0008",
+  )
+
+  // The funnel's values are this customer's: MORA has no posted invoice,
+  // so Posted is not offered, though the invoice list holds plenty.
+  await panel.getByRole("button", { name: "Filter Status" }).click()
+  const values = page.getByRole("dialog", { name: "Status values" })
+  await expect(values.getByRole("checkbox", { name: "Draft" })).toBeVisible()
+  await expect(
+    values.getByRole("checkbox", { name: "Cancelled" }),
+  ).toBeVisible()
+  await expect(values.getByRole("checkbox", { name: "Posted" })).toHaveCount(0)
+  await values.getByRole("checkbox", { name: "Select all" }).click()
+  await values.getByRole("checkbox", { name: "Draft" }).click()
+  await values.getByRole("button", { name: "Apply" }).click()
+  await expect(
+    panel.getByRole("row", { name: /INV-2026-0005/ }),
+  ).toHaveCount(0)
+  await expect(
+    panel.getByRole("row", { name: /INV-2026-0008/ }),
+  ).toBeVisible()
+
+  // The customer is open for editing, so an invoice opens beside it in a
+  // tab of its own, signed in, and the customer stays exactly as it was.
+  const opened = context.waitForEvent("page")
+  await panel.getByRole("row", { name: /INV-2026-0008/ }).dblclick()
+  const invoice = await opened
+  await expect(
+    invoice.getByRole("heading", { level: 1, name: /INV-2026-0008/ }),
+  ).toBeVisible()
+  await invoice.close()
+  await expect(
+    page.getByRole("heading", { level: 1, name: /MORA/ }),
+  ).toBeVisible()
+})
+
+
 test("finds records from one box over everything", async ({ page }) => {
   await signIn(page)
 
