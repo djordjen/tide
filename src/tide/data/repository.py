@@ -94,6 +94,10 @@ class RelationshipLoad:
     order_by: str | None = None
 
 
+# One relationship walk as its (field, target entity) hops.
+CriteriaWalk = tuple[tuple[str, str], ...]
+
+
 @dataclass(frozen=True, slots=True)
 class RelationshipLoadPlan:
     # Owned collections only: an associated one is never part of a record.
@@ -109,11 +113,17 @@ class RelationshipLoadPlan:
     # holding plain rows works each out, so a filter, a sort, a page
     # boundary or a distinct list naming one finds a value there.
     calculated: tuple[CalculatedField, ...] = ()
-    # Every relationship walk the root query's declared criteria make,
-    # each as its (field, target entity) hops. A SQL adapter joins from
-    # the expression itself; an adapter evaluating a stored row needs to
-    # be told which identities to follow before the expression reads them.
-    criteria_paths: tuple[tuple[tuple[str, str], ...], ...] = ()
+    # Every relationship walk the root query's criteria make -- its row
+    # policies and the declared rules it added -- each as its (field,
+    # target entity) hops. A SQL adapter joins from the expression itself;
+    # an adapter evaluating a stored row needs to be told which identities
+    # to follow before the expression reads them.
+    criteria_paths: tuple[CriteriaWalk, ...] = ()
+    # The same for each entity's own criteria (`entity_criteria`), by
+    # entity. A row a walk reaches, a counted row and an owned row are held
+    # to their entity's criteria, which may read through a reference too;
+    # SQL translates them from the model, a plain-row adapter follows these.
+    entity_paths: tuple[tuple[str, tuple[CriteriaWalk, ...]], ...] = ()
     # Bindings for any ``$`` parameter the entity criteria name, carried with
     # them so hydration evaluates the same predicate the root query did.
     criteria_parameters: Mapping[str, Any] = field(
@@ -155,6 +165,12 @@ class RelationshipLoadPlan:
                 for criteria_entity, criteria in self.entity_criteria
                 if criteria_entity == entity
             ),
+            (),
+        )
+
+    def paths_for_entity(self, entity: str) -> tuple[CriteriaWalk, ...]:
+        return next(
+            (walks for path_entity, walks in self.entity_paths if path_entity == entity),
             (),
         )
 

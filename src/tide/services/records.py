@@ -27,6 +27,7 @@ from tide.compiler.normalized import (
 )
 from tide.data.repository import (
     FILTER_OPERATORS,
+    CriteriaWalk,
     DeleteCollection,
     DeletedRecord,
     DeleteReference,
@@ -212,6 +213,13 @@ class RecordsService:
         self.relationship_max_items = relationship_max_items
         self._calculated_cache: dict[str, tuple[CalculatedField, ...]] = {}
         self._rule_calculation_cache: dict[str, frozenset[str]] = {}
+        self._criteria_reach_cache: dict[
+            tuple[tuple[str, tuple[str, ...]], ...],
+            tuple[
+                tuple[tuple[str, tuple[CriteriaWalk, ...]], ...],
+                frozenset[tuple[str, str]],
+            ],
+        ] = {}
         self.audit_store = audit_store or InMemoryActionExecutionStore()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._event_id_factory = event_id_factory or (lambda: str(uuid4()))
@@ -1085,12 +1093,16 @@ class RecordsService:
         entity criteria as every other read of them is.
         """
 
+        entity_criteria = self._entity_read_criteria()
+        entity_paths, entity_edges = self._entity_criteria_reach(entity_criteria)
         return RelationshipLoadPlan(
-            entity_criteria=self._entity_read_criteria(),
+            entity_criteria=entity_criteria,
             associated=self._associated_rows(
                 _criteria_collection_edges(self.model, entity_name, criteria)
+                | entity_edges
             ),
             criteria_paths=_criteria_reference_walks(self.model, entity_name, criteria),
+            entity_paths=entity_paths,
             criteria_parameters=self.security.policy_parameters(context),
         )
 
@@ -1548,7 +1560,7 @@ class RecordsService:
                 if not self.security.row_allowed(
                     target_name,
                     "read",
-                    values,
+                    self._policy_values(target_name, values, "read", context),
                     context,
                     include_soft_delete=False,
                 ):
@@ -2621,7 +2633,10 @@ class RecordsService:
                 for identity in missing:
                     row = rows.get(identity)
                     if row is not None and not self.security.row_allowed(
-                        target, "read", row, context
+                        target,
+                        "read",
+                        self._policy_values(target, row, "read", context),
+                        context,
                     ):
                         row = None
                     loaded[(target, identity)] = row
@@ -2807,6 +2822,35 @@ class RecordsService:
             if (read_criteria := self.security.row_criteria(candidate, "read"))
         )
 
+    def _entity_criteria_reach(
+        self, entity_criteria: tuple[tuple[str, tuple[str, ...]], ...]
+    ) -> tuple[
+        tuple[tuple[str, tuple[CriteriaWalk, ...]], ...],
+        frozenset[tuple[str, str]],
+    ]:
+        """What each entity's own criteria read beyond its row.
+
+        The references they walk, by entity, and every associated
+        collection they count. A repository holding plain rows holds a row
+        a walk reaches, a counted row or an owned row to its entity's
+        criteria, as SQL does, and has to be told what those read.
+        """
+
+        cached = self._criteria_reach_cache.get(entity_criteria)
+        if cached is None:
+            paths = tuple(
+                (entity, walks)
+                for entity, criteria in entity_criteria
+                if (walks := _criteria_reference_walks(self.model, entity, criteria))
+            )
+            edges = frozenset(
+                edge
+                for entity, criteria in entity_criteria
+                for edge in _criteria_collection_edges(self.model, entity, criteria)
+            )
+            cached = self._criteria_reach_cache[entity_criteria] = (paths, edges)
+        return cached
+
     def _relationship_plan(
         self,
         entity_name: str,
@@ -2832,7 +2876,20 @@ class RecordsService:
         # entity -- `count(invoices.lines)` on a customer needs the lines of
         # rows that are loaded only for it.
         required = set(_criteria_collection_edges(self.model, entity_name, criteria))
-        declared_walks = _criteria_reference_walks(self.model, entity_name, criteria)
+        # The references the root's criteria walk: the declared rules and
+        # its row policies for these operations alike.
+        root_walks = _criteria_reference_walks(
+            self.model,
+            entity_name,
+            (
+                *criteria,
+                *(
+                    expression
+                    for operation in operations
+                    for expression in self.security.row_criteria(entity_name, operation)
+                ),
+            ),
+        )
 
         def visit(
             current_name: str, policy_operations: tuple[str, ...], shown: bool
@@ -2891,12 +2948,15 @@ class RecordsService:
             visit(entity_name, operations, True)
             if set(loads) == before:
                 break
+        entity_criteria = self._entity_read_criteria()
+        entity_paths, entity_edges = self._entity_criteria_reach(entity_criteria)
         return RelationshipLoadPlan(
             loads=tuple(loads.values()),
-            entity_criteria=self._entity_read_criteria(),
-            associated=self._associated_rows(required),
+            entity_criteria=entity_criteria,
+            associated=self._associated_rows(required | entity_edges),
             calculated=self._calculated_fields(self.model.entity(entity_name)),
-            criteria_paths=declared_walks,
+            criteria_paths=root_walks,
+            entity_paths=entity_paths,
             criteria_parameters=self.security.policy_parameters(context),
             max_depth=self.relationship_max_depth,
             max_items=self.relationship_max_items,

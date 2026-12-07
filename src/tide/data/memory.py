@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from threading import RLock, get_ident
-from typing import Any, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from tide.calculated import AssociatedRows, calculate
 from tide.compiler.expressions import evaluate_expression
@@ -204,7 +204,11 @@ class InMemoryRepository:
             with self._lock:
                 records = [
                     _apply_relationship_plan(
-                        entity, record, relationships, depth=0, stored=self._records
+                        entity,
+                        record,
+                        relationships,
+                        depth=0,
+                        admits=self._owned_admitter(relationships),
                     )
                     for record in records
                 ]
@@ -224,11 +228,13 @@ class InMemoryRepository:
                         for collection in field.collections
                     },
                     relationships,
-                    root=entity,
+                    stack=frozenset({entity}),
                 )
                 for field in relationships.calculated:
                     for walk in field.walks:
-                        self._follow(subject, walk, relationships, root=entity)
+                        self._follow(
+                            subject, walk, relationships, stack=frozenset({entity})
+                        )
                 for field in relationships.calculated:
                     record[field.name] = calculate(field, subject)
         if row_criteria:
@@ -275,23 +281,80 @@ class InMemoryRepository:
         """A copy of ``record`` as the plan's criteria read it.
 
         A stored row holds a reference as an identity, and an expression
-        that walks ``customer.name`` needs the customer. Each declared walk
-        is followed hop by hop -- through a loaded collection into every
-        item -- and a target its read criteria refuse is as absent as one
-        that was never there, which is what the SQL adapter's join answers.
-        An associated collection the criteria count is laid on the copy,
-        on the row itself and on any row a walk reaches, the way the SQL
-        adapter's subquery counts it.
+        that walks ``customer.name`` needs the customer. Each walk the
+        criteria make is followed hop by hop -- through a loaded collection
+        into every item -- and a target its read criteria refuse is as
+        absent as one that was never there, which is what the SQL adapter's
+        join answers. An associated collection the criteria count is laid
+        on the copy, on the row itself and on any row a walk reaches, the
+        way the SQL adapter's subquery counts it.
         """
 
+        return self._subject(
+            entity, record, plan, plan.criteria_paths, frozenset({entity})
+        )
+
+    def _subject(
+        self,
+        entity: str,
+        record: Mapping[str, Any],
+        plan: RelationshipLoadPlan,
+        walks: tuple[tuple[tuple[str, str], ...], ...],
+        stack: frozenset[str],
+    ) -> Mapping[str, Any]:
         edges = [edge for edge in plan.associated if edge.source == entity]
-        if not edges and not plan.criteria_paths:
+        if not edges and not walks:
             return record
         subject = deepcopy(dict(record))
-        self._lay_associated(subject, edges, plan, root=entity)
-        for hops in plan.criteria_paths:
-            self._follow(subject, hops, plan, root=entity)
+        self._lay_associated(subject, edges, plan, stack=stack)
+        for hops in walks:
+            self._follow(subject, hops, plan, stack=stack)
         return subject
+
+    def _admits(
+        self,
+        entity: str,
+        row: Mapping[str, Any],
+        plan: RelationshipLoadPlan,
+        stack: frozenset[str],
+    ) -> bool:
+        """Whether a row the criteria reach meets its own entity's criteria.
+
+        A row a walk reaches, a counted row and an owned row are held to
+        their entity's read criteria, worked out over the row the way any
+        criteria are -- its own walks followed, its own associated rows
+        laid. ``stack`` holds the entities whose criteria are already being
+        answered: one of those is not asked again, which is where the SQL
+        translator stops too, so a rule cannot recurse into itself.
+        """
+
+        if entity in stack:
+            return True
+        criteria = plan.criteria_for_entity(entity)
+        if not criteria:
+            return True
+        subject = self._subject(
+            entity, row, plan, plan.paths_for_entity(entity), stack | {entity}
+        )
+        return all(
+            bool(
+                evaluate_expression(
+                    expression, subject, parameters=plan.criteria_parameters
+                )
+            )
+            for expression in criteria
+        )
+
+    def _owned_admitter(
+        self, plan: RelationshipLoadPlan
+    ) -> Callable[[str, Mapping[str, Any]], bool]:
+        """How an owned row loaded with its record is held to its criteria.
+
+        As the SQL adapter's child query holds it: the row's own entity
+        starts the stack.
+        """
+
+        return lambda entity, row: self._admits(entity, row, plan, frozenset())
 
     def _follow(
         self,
@@ -299,7 +362,7 @@ class InMemoryRepository:
         hops: tuple[tuple[str, str], ...],
         plan: RelationshipLoadPlan,
         *,
-        root: str,
+        stack: frozenset[str],
     ) -> None:
         if not hops:
             return
@@ -310,18 +373,11 @@ class InMemoryRepository:
         if isinstance(value, (list, tuple)):
             for item in value:
                 if isinstance(item, dict):
-                    self._follow(item, rest, plan, root=root)
+                    self._follow(item, rest, plan, stack=stack)
             return
         if not isinstance(value, dict):
             stored = self._records.get(target, {}).get(value)
-            if stored is None or not all(
-                bool(
-                    evaluate_expression(
-                        expression, stored, parameters=plan.criteria_parameters
-                    )
-                )
-                for expression in plan.criteria_for_entity(target)
-            ):
+            if stored is None or not self._admits(target, stored, plan, stack):
                 current[name] = None
                 return
             value = deepcopy(stored)
@@ -329,10 +385,10 @@ class InMemoryRepository:
                 value,
                 [edge for edge in plan.associated if edge.source == target],
                 plan,
-                root=root,
+                stack=stack,
             )
             current[name] = value
-        self._follow(value, rest, plan, root=root)
+        self._follow(value, rest, plan, stack=stack)
 
     @scoped(writes=False)
     def distinct(
@@ -425,7 +481,7 @@ class InMemoryRepository:
                     result,
                     relationships,
                     depth=0,
-                    stored=self._records,
+                    admits=self._owned_admitter(relationships),
                 )
             if not self._meets(
                 entity, result, row_criteria, criteria_parameters, relationships
@@ -493,7 +549,7 @@ class InMemoryRepository:
                     subject,
                     {collection for field in wanted for collection in field.collections},
                     relationships,
-                    root=entity,
+                    stack=frozenset({entity}),
                 )
                 result[identity] = {
                     field.name: calculate(field, subject) for field in wanted
@@ -506,38 +562,24 @@ class InMemoryRepository:
         edges: Iterable[AssociatedRows],
         plan: RelationshipLoadPlan,
         *,
-        root: str,
+        stack: frozenset[str],
     ) -> None:
         """Lay the associated rows ``edges`` name onto ``subject``.
 
         They are the target's own rows that point back at this one -- what
         the SQL adapter's subquery counts -- held to the target's entity
-        criteria and never capped: only an answer leaves here. Rows of
-        ``root``, the entity whose rule is being worked out, are not held
-        to its criteria again: the SQL translator stops there too, so a
-        rule cannot recurse into itself.
+        criteria (``_admits``) and never capped: only an answer leaves
+        here.
         """
 
         for associated in edges:
             owner = subject.get(associated.key)
-            criteria = (
-                ()
-                if associated.target == root
-                else plan.criteria_for_entity(associated.target)
-            )
             subject[associated.field] = [
                 deepcopy(dict(row))
                 for row in self._records.get(associated.target, {}).values()
                 if owner is not None
                 and row.get(associated.inverse) == owner
-                and all(
-                    bool(
-                        evaluate_expression(
-                            criteria, row, parameters=plan.criteria_parameters
-                        )
-                    )
-                    for criteria in criteria
-                )
+                and self._admits(associated.target, row, plan, stack)
             ]
 
     @scoped(writes=False)
@@ -743,7 +785,11 @@ class InMemoryRepository:
         subject: dict[str, Any] = current
         if relationships is not None:
             subject = _apply_relationship_plan(
-                entity, current, relationships, depth=0, stored=self._records
+                entity,
+                current,
+                relationships,
+                depth=0,
+                admits=self._owned_admitter(relationships),
             )
         return self._meets(
             entity, subject, row_criteria, criteria_parameters, relationships
@@ -955,7 +1001,7 @@ def _apply_relationship_plan(
     plan: RelationshipLoadPlan,
     *,
     depth: int,
-    stored: Mapping[str, Mapping[Any, Mapping[str, Any]]],
+    admits: Callable[[str, Mapping[str, Any]], bool],
 ) -> dict[str, Any]:
     result = deepcopy(record)
     for load in plan.loads:
@@ -970,14 +1016,7 @@ def _apply_relationship_plan(
         items = [
             deepcopy(dict(item))
             for item in source_items
-            if all(
-                bool(
-                    evaluate_expression(
-                        criteria, item, parameters=plan.criteria_parameters
-                    )
-                )
-                for criteria in plan.criteria_for_entity(load.target_entity)
-            )
+            if admits(load.target_entity, item)
         ]
         if items and depth >= plan.max_depth:
             raise RelationshipExpansionLimit(relationship, "depth")
@@ -991,7 +1030,7 @@ def _apply_relationship_plan(
                 item,
                 plan,
                 depth=depth + 1,
-                stored=stored,
+                admits=admits,
             )
             for item in items
         ]
