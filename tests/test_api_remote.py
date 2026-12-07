@@ -459,6 +459,60 @@ def test_a_remote_page_arrives_already_naming_what_it_points_at() -> None:
         assert requests == ["/api/v1/invoices/_query"]
 
 
+def test_remote_textual_record_lists_its_related_rows_over_the_edge() -> None:
+    """The terminal's related list is the same edge whichever side serves it.
+
+    Remote, the pane's page is one invoice query carrying the related edge:
+    the customer's GET never brings its invoices, and the list asks for them
+    the way the web tab does.
+    """
+
+    model, app = _app("sales_clerk")
+
+    async def exercise() -> None:
+        with _http_client(app) as transport:
+            client = TideApiClient(model, BASE_URL, TOKEN, http_client=transport)
+            session_info = client.connect()
+            context = RequestContext(
+                Principal(session_info.principal, roles=frozenset(session_info.roles)),
+                channel=Channel.TUI,
+            )
+            sent: list[tuple[str, bytes]] = []
+            transport.event_hooks["request"] = [
+                lambda request: sent.append((request.url.path, request.content))
+            ]
+            tide_app = TideApp(
+                model,
+                RemoteRecordsService(model, client, session_info),
+                context,
+                actions=RemoteActionService(client),
+                view_name="crm.Customer.browse",
+                source_label="remote related test",
+            )
+            async with tide_app.run_test(size=(120, 40)) as pilot:
+                await pilot.pause()
+                tide_app.open_record(1)
+                await _wait_until(
+                    pilot, lambda: isinstance(tide_app.screen, RecordEditScreen)
+                )
+                screen = tide_app.screen
+                table = screen.query_one("#related-records-invoices", DataTable)
+                await _wait_until(pilot, lambda: table.row_count == 3)
+                assert [
+                    str(table.get_row_at(row)[0]) for row in range(3)
+                ] == ["INV-2026-0001", "INV-2026-0004", "INV-2026-0007"]
+
+            asked = [
+                body for path, body in sent if path == "/api/v1/invoices/_query"
+            ]
+            assert len(asked) == 1
+            assert b'"related":{"entity":"crm.Customer","field":"invoices","identity":1}' in (
+                asked[0].replace(b" ", b"")
+            )
+
+    asyncio.run(exercise())
+
+
 def _http_client(app: object) -> httpx.Client:
     def dispatch(request: httpx.Request) -> httpx.Response:
         async def send() -> httpx.Response:

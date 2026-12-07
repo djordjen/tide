@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field
 from datetime import date, datetime, time, timedelta
@@ -10,10 +11,11 @@ import re
 from typing import Any, Callable, Mapping
 from uuid import UUID, uuid4
 
-from textual import events
+from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Grid, Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.validation import Regex
 from textual.widgets import (
@@ -36,6 +38,7 @@ from tide.compiler.normalized import (
     NormalizedEntity,
     NormalizedField,
     ResolvedView,
+    collection_is_associated,
     field_is_writable,
     line_field_is_editable,
 )
@@ -47,6 +50,7 @@ from tide.presentation import (
     field_is_immutable,
     record_appearance,
     browse_columns,
+    browse_page_size,
     field_label,
     FormLayoutSection,
     form_layout_sections,
@@ -59,7 +63,7 @@ from tide.runtime import RequestContext, TideRuntimeError, ValidationFailed
 from tide.runtime.errors import ValidationIssue
 from tide.security import PROTECTED
 from tide.services.remote_files import is_remote_file, remote_file_projection
-from tide.tui.table import table_cell, table_label
+from tide.tui.table import emphasized, list_cell_text, table_cell, table_label
 from tide.services import ActionService, RecordsService
 from tide.sessions import RecordConflict, RecordSession, SessionState, compare_record_conflict
 from tide.tui.conflict import (
@@ -207,6 +211,37 @@ class _CollectionPane:
         return f"line-{self.name}--{field_name}"
 
 
+@dataclass
+class _RelatedPane:
+    """An associated collection on the record screen: a list, not an editor.
+
+    Its rows are another entity's records that name this one. They are never
+    part of the session -- the screen does not load, draft or save them --
+    and are read a page at a time through the target's own query with the
+    related edge, so the service checks the owner as a direct read would and
+    the target's row policies apply as to any list.
+    """
+
+    name: str
+    label: str
+    entity: NormalizedEntity
+    columns: tuple[str, ...]
+    page_size: int
+    next_cursor: str | None = None
+    loaded: int = 0
+    loading: bool = False
+    started: bool = False
+    error: str | None = None
+
+    @property
+    def table_id(self) -> str:
+        return f"related-records-{self.name}"
+
+    @property
+    def status_id(self) -> str:
+        return f"related-status-{self.name}"
+
+
 @dataclass(frozen=True, slots=True)
 class ReopenRecordEdit:
     """Ask the owning application to rebuild a form from a fresh session."""
@@ -332,6 +367,11 @@ class RecordEditScreen(Screen[Any]):
         margin-top: 1;
     }
 
+    .related-status {
+        height: 1;
+        color: $text-muted;
+    }
+
     #form-actions {
         height: 3;
         padding: 0 2;
@@ -438,6 +478,14 @@ class RecordEditScreen(Screen[Any]):
             editable_line_field=self._line_field_is_editable,
         )
         self._active_collection: str | None = next(iter(self.collections), None)
+        self.related = _related_panes(
+            model,
+            self.entity,
+            self.layout_sections,
+            session,
+            records,
+            context,
+        )
         # Reference caches are keyed by the target entity, not the field name:
         # two collections may both call a field `product`, and the option list
         # depends only on what it points at -- which also means one query
@@ -591,6 +639,17 @@ class RecordEditScreen(Screen[Any]):
         self,
         section: FormLayoutSection,
     ) -> ComposeResult:
+        related = self.related.get(section.collection or "")
+        if related is not None:
+            # A list of records of their own: a table and a line saying how
+            # much of it has arrived. No editors, no line actions.
+            yield Static(related.label, classes="section-title")
+            yield DataTable(
+                id=related.table_id,
+                classes="collection-records related-records",
+            )
+            yield Static("", id=related.status_id, classes="related-status")
+            return
         pane = self.collections.get(section.collection or "")
         if pane is None:
             # A collection section without a resolvable inline view has no
@@ -643,6 +702,17 @@ class RecordEditScreen(Screen[Any]):
             table.cursor_type = "row"
             table.zebra_stripes = True
             self._refresh_lines(pane, select=0 if pane.lines else None)
+        for related in self.related.values():
+            table = self.query_one(f"#{related.table_id}", DataTable)
+            for field_name in related.columns:
+                field = related.entity.field(field_name)
+                table.add_column(
+                    table_label(field, _field_label(field), self.model.formats),
+                    key=field_name,
+                )
+            table.cursor_type = "row"
+            table.zebra_stripes = True
+            self._request_related_page(related)
         self._update_actions()
         first_editor = next(
             (editor for editor in self._editors.values() if not editor.disabled),
@@ -1098,6 +1168,137 @@ class RecordEditScreen(Screen[Any]):
             table.move_cursor(row=select, column=0)
             self._select_line(pane, select)
 
+    def _request_related_page(self, pane: _RelatedPane) -> None:
+        """Ask for the list's next page, once, unless there is none."""
+
+        if (
+            pane.loading
+            or pane.error is not None
+            or (pane.started and pane.next_cursor is None)
+        ):
+            return
+        pane.loading = True
+        self._update_related_status(pane)
+        self._load_related_page(pane, pane.next_cursor)
+
+    @work(group="related-page", exit_on_error=False)
+    async def _load_related_page(
+        self,
+        pane: _RelatedPane,
+        cursor: str | None,
+    ) -> None:
+        query = QuerySpec(
+            limit=pane.page_size,
+            cursor=cursor,
+            related=(self.entity.name, pane.name, self.session.identity),
+        )
+        try:
+            page, rows = await asyncio.to_thread(self._related_rows, pane, query)
+        except Exception as error:
+            pane.loading = False
+            pane.error = str(error)
+            self._update_related_status(pane)
+            return
+        pane.loading = False
+        if page.next_cursor is not None and page.next_cursor == cursor:
+            pane.error = "the server repeated the current continuation cursor"
+            self._update_related_status(pane)
+            return
+        try:
+            table = self.query_one(f"#{pane.table_id}", DataTable)
+        except NoMatches:
+            # The screen closed while the page was in flight.
+            return
+        for key, cells in rows:
+            table.add_row(*cells, key=key)
+        pane.loaded += len(rows)
+        pane.started = True
+        pane.next_cursor = page.next_cursor
+        self._update_related_status(pane)
+
+    def _related_rows(
+        self,
+        pane: _RelatedPane,
+        query: QuerySpec,
+    ) -> tuple[Any, tuple[tuple[str, tuple[Any, ...]], ...]]:
+        """One page, drawn the way the browse draws its rows."""
+
+        page = self.records.query_page(pane.entity.name, query, self.context)
+        primary_key = _primary_key(pane.entity)
+        rules = pane.entity.metadata.get("appearance") or ()
+        names = page.references.entries
+
+        def named(target_entity: str, identity: Any) -> str:
+            # The page already names what its references point at; only a
+            # reference it left unnamed costs a read of its own.
+            name = names.get((target_entity, identity))
+            return (
+                name
+                if name is not None
+                else self._reference_title(target_entity, identity)
+            )
+
+        rows = []
+        for offset, record in enumerate(page.records):
+            appearance = record_appearance(rules, record)
+            cells = []
+            for field_name in pane.columns:
+                field = pane.entity.field(field_name)
+                cells.append(
+                    emphasized(
+                        table_cell(
+                            field,
+                            list_cell_text(field, record, named),
+                            self.model.formats,
+                        ),
+                        appearance.fields.get(field_name) or appearance.record,
+                    )
+                )
+            key = (
+                str(record[primary_key])
+                if primary_key in record
+                else f"row-{pane.loaded + offset}"
+            )
+            rows.append((key, tuple(cells)))
+        return page, tuple(rows)
+
+    def _update_related_status(self, pane: _RelatedPane) -> None:
+        try:
+            status = self.query_one(f"#{pane.status_id}", Static)
+        except NoMatches:
+            return
+        noun = "record" if pane.loaded == 1 else "records"
+        if pane.loading:
+            text = "Loading more records…" if pane.loaded else "Loading records…"
+        elif pane.error is not None:
+            text = f"Loading failed: {pane.error}"
+        elif pane.loaded == 0:
+            text = f"No {pane.label}"
+        elif pane.next_cursor is not None:
+            text = f"{pane.loaded} {noun} loaded  ·  Scroll for more"
+        else:
+            text = f"{pane.loaded} {noun} loaded  ·  All available records loaded"
+        status.update(text)
+
+    def on_data_table_row_highlighted(
+        self,
+        event: DataTable.RowHighlighted,
+    ) -> None:
+        # A related list pages as the cursor reaches its last loaded row --
+        # by arrow, PageDown or Ctrl+End alike (End scrolls sideways).
+        pane = next(
+            (
+                related
+                for related in self.related.values()
+                if related.table_id == event.data_table.id
+            ),
+            None,
+        )
+        if pane is None:
+            return
+        if event.cursor_row >= event.data_table.row_count - 1:
+            self._request_related_page(pane)
+
     def _clear_line_editors(self, pane: _CollectionPane) -> None:
         for editor in pane.editors.values():
             if isinstance(editor, Select):
@@ -1427,20 +1628,25 @@ class RecordEditScreen(Screen[Any]):
             self.session.original,
         )
 
+    def _reference_title(self, target_entity: str, identity: Any) -> str:
+        """Name the record a reference points at, reading it if need be."""
+
+        related = self._reference_records.get(target_entity, {}).get(identity)
+        if related is not None:
+            return _record_title(self.model.entity(target_entity), related)
+        try:
+            related = self.records.get(target_entity, identity, self.context)
+        except TideRuntimeError:
+            return "Protected"
+        return _record_title(self.model.entity(target_entity), related)
+
     def _format_value(self, field: NormalizedField, value: Any) -> str:
         if value is PROTECTED:
             return "Protected"
         if value is None:
             return ""
         if field.metadata["type"] == "reference" and field.target_entity:
-            related = self._reference_records.get(field.target_entity, {}).get(value)
-            if related is not None:
-                return _record_title(self.model.entity(field.target_entity), related)
-            try:
-                related = self.records.get(field.target_entity, value, self.context)
-            except TideRuntimeError:
-                return "Protected"
-            return _record_title(self.model.entity(field.target_entity), related)
+            return self._reference_title(field.target_entity, value)
         if is_remote_file(field):
             # Described by the record itself, where this is its own field;
             # a line in a collection is shown as holding one.
@@ -1872,6 +2078,68 @@ def _collection_panes(
                 else []
             ),
             protected=source_lines is PROTECTED,
+        )
+    return panes
+
+
+def _related_panes(
+    model: ApplicationModel,
+    entity: NormalizedEntity,
+    sections: tuple[FormLayoutSection, ...],
+    session: RecordSession,
+    records: RecordsService,
+    context: RequestContext,
+) -> dict[str, _RelatedPane]:
+    """Resolve one list per section over an associated collection.
+
+    The compiler has already insisted such a section names a browse of the
+    collection's target. What is left is whether there is anything to list
+    and whether this principal may ask: a record not yet saved has no
+    identity to name, and the related edge is refused without the
+    collection field's read or the target's list -- so the screen offers no
+    list exactly where the web's manifest withholds one.
+    """
+
+    panes: dict[str, _RelatedPane] = {}
+    if session.is_new:
+        return panes
+    security = records.security
+    for section in sections:
+        name = section.collection
+        if section.kind != "collection" or not name or name in panes:
+            continue
+        field = entity.field(name)
+        if not collection_is_associated(field) or field.target_entity is None:
+            continue
+        browse = model.views.get(section.inline_view or "")
+        if (
+            browse is None
+            or browse.kind != "browse"
+            or browse.entity != field.target_entity
+        ):
+            continue
+        target = model.entity(field.target_entity)
+        if not security.can_read_field(
+            entity.name, name, context
+        ) or not security.can_access_entity(target, "list", context):
+            continue
+        inverse = field.metadata.get("inverse")
+        # The browse's columns this principal may read, less the one that
+        # names the record the list is shown inside.
+        columns = tuple(
+            column
+            for column in browse_columns(browse, target)
+            if column != inverse
+            and security.can_read_field(target.name, column, context)
+        )
+        if not columns:
+            continue
+        panes[name] = _RelatedPane(
+            name=name,
+            label=_field_label(field),
+            entity=target,
+            columns=columns,
+            page_size=browse_page_size(browse),
         )
     return panes
 

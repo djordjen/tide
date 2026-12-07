@@ -463,7 +463,10 @@ resource paths, and -- from the browse it names, for this principal --
 carries none of them. A renderer reads its rows through the target's own
 query with the related edge, shows the browse's columns less the inverse,
 sorts, filters and pages them on the server, and opens a row as a record of
-its own. The web renderer's list is described in `WEB-UI.md`.
+its own. The web renderer's list is described in `WEB-UI.md`. The terminal
+renderer lists the same rows through the same edge on the record screen, a
+page at a time as the cursor reaches the end; in v1 it does not sort,
+filter or open them.
 
 Studio's **Layout…** dialog edits that same shared contract. It assigns/clears
 tabs, moves complete group or collection sections, adds an unused collection

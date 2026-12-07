@@ -936,8 +936,8 @@ def test_the_terminal_shows_the_name_and_never_the_key(tmp_path: Path) -> None:
 
     from types import SimpleNamespace
 
-    from tide.tui.app import TideApp
     from tide.tui.form import RecordEditScreen
+    from tide.tui.table import list_cell_text
 
     model = compile_project(_project(tmp_path))
     entity = model.entity("docs.Document")
@@ -948,8 +948,13 @@ def test_the_terminal_shows_the_name_and_never_the_key(tmp_path: Path) -> None:
     passport = records.get("docs.Document", 1, _context())
     visa = records.get("docs.Document", 2, _context())
 
-    assert TideApp._format_value(SimpleNamespace(), field, passport) == "Passport.pdf"
-    assert TideApp._format_value(SimpleNamespace(), field, visa) == ""
+    # Every terminal list -- the browse and a record's related list -- draws
+    # its cells through this one function.
+    def no_reference(target_entity: str, identity: Any) -> str:
+        raise AssertionError("a file is not a reference")
+
+    assert list_cell_text(field, passport, no_reference) == "Passport.pdf"
+    assert list_cell_text(field, visa, no_reference) == ""
 
     def on_form(record: dict[str, Any]) -> str:
         screen = SimpleNamespace(

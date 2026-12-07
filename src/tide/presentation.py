@@ -225,6 +225,17 @@ def view_field_hidden(view: ResolvedView, name: str) -> bool:
     )
 
 
+def browse_page_size(view: ResolvedView) -> int:
+    """How many rows one page of a browse asks for.
+
+    The view's own setting, which the compiler always fills: the browse
+    itself and every related list drawn from it page alike, so a list of a
+    customer's invoices pages as the invoice list does.
+    """
+
+    return int(view.data.get("settings", {}).get("page_size", 50))
+
+
 def browse_columns(
     view: ResolvedView,
     entity: NormalizedEntity,

@@ -49,6 +49,7 @@ from tide.presentation import (
     browse_columns,
     browse_filterable_fields,
     browse_named_filters,
+    browse_page_size,
     browse_search_field,
     browse_sortable_fields,
     display_fields,
@@ -251,9 +252,7 @@ def build_presentation_manifest(
                 # framework's, not one entity's, and a view only
                 # reaches here when `list` already allowed it.
                 export_formats=tuple(export_formats),
-                page_size=int(
-                    view.data.get("settings", {}).get("page_size", 50)
-                ),
+                page_size=browse_page_size(view),
                 operations=capabilities.operations,
                 detail_view=form.view if form is not None else None,
                 # Present only where this server generates the door and
@@ -727,7 +726,7 @@ def _related_section_contract(
             for name in browse_filterable_fields(column_names, target)
             if _path_askable(target, name, path_readable)
         ),
-        page_size=int(browse.data.get("settings", {}).get("page_size", 50)),
+        page_size=browse_page_size(browse),
     )
 
 

@@ -638,14 +638,6 @@ def test_a_runnable_proposal_opens_in_the_tui_over_real_rows(
     repository.dispose()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "an associated collection left the record (phase 2, task 2); its "
-        "rows come back through the related edge and the TUI related pane "
-        "(tasks 3 and 6), which must make this pass again"
-    ),
-)
 def test_a_synthesized_collection_renders_inside_the_record_it_belongs_to(
     legacy_url: str, tmp_path: Path
 ) -> None:
@@ -663,6 +655,7 @@ def test_a_synthesized_collection_renders_inside_the_record_it_belongs_to(
     from tide.data import SQLAlchemyRepository
     from tide.runtime import Channel, Principal, RequestContext
     from tide.services import RecordsService
+    from textual_support import wait_until
     from tide.tui import TideApp
 
     engine = create_engine(legacy_url)
@@ -694,8 +687,16 @@ def test_a_synthesized_collection_renders_inside_the_record_it_belongs_to(
         async with application.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             application.open_record(7)
-            for _ in range(6):
-                await pilot.pause()
+            # The collection is associated: its rows arrive through the
+            # related edge a page at a time, after the screen mounts.
+            await wait_until(
+                pilot,
+                lambda: any(
+                    table.row_count
+                    for table in application.screen.query(DataTable)
+                ),
+                description="the related list's first page",
+            )
             return [
                 (type(application.screen).__name__, table.row_count)
                 for table in application.screen.query(DataTable)

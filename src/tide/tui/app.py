@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, time, timedelta
-from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, TypeVar
@@ -25,9 +23,7 @@ from textual.widgets import (
     Static,
 )
 
-from tide.temporal import display_duration, display_time
 from tide.tui.header import TideHeader
-from tide.labels import value_caption, value_label
 from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedEntity,
@@ -55,8 +51,7 @@ from tide.runtime import (
 )
 from tide.reporting import ReportService
 from tide.security import PROTECTED
-from tide.services.remote_files import is_remote_file, remote_file_projection
-from tide.tui.table import emphasized, table_cell, table_label
+from tide.tui.table import emphasized, list_cell_text, table_cell, table_label
 from tide.services import (
     ActionService,
     AuditHistoryReader,
@@ -1492,37 +1487,7 @@ class TideApp(App[None]):
         field: NormalizedField,
         record: Mapping[str, Any],
     ) -> str:
-        value = record.get(field.name)
-        if value is PROTECTED:
-            return "Protected"
-        if value is None:
-            return ""
-        if field.metadata["type"] == "reference" and field.target_entity:
-            return self._reference_display(field.target_entity, value)
-        if is_remote_file(field):
-            # The name, never the key: the row says what the file is called.
-            described = remote_file_projection(field, record)
-            return str(described["filename"]) if described else ""
-        if isinstance(value, datetime):
-            return value.astimezone().strftime("%d.%m.%Y %H:%M")
-        if isinstance(value, date):
-            return value.strftime("%d.%m.%Y")
-        if isinstance(value, time):
-            return display_time(value)
-        if isinstance(value, timedelta):
-            return display_duration(value)
-        if isinstance(value, Decimal):
-            if field.metadata.get("format") == "money":
-                return f"{value:,.2f}"
-            return str(value)
-        if isinstance(value, bool):
-            return "Yes" if value else "No"
-        caption = value_caption(field.metadata, value)
-        if caption is not None:
-            return caption
-        if field.metadata["type"] == "choice":
-            return value_label(value)
-        return str(value)
+        return list_cell_text(field, record, self._reference_display)
 
     def _reference_display(self, target_entity: str, identity: Any) -> str:
         cache_key = target_entity, identity

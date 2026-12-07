@@ -9,7 +9,6 @@ import shutil
 import threading
 from typing import Any
 
-import pytest
 from rich.text import Text
 from sqlalchemy import create_engine, inspect
 from textual.pilot import Pilot
@@ -122,18 +121,12 @@ TWO_COLLECTION_PROJECT: dict[str, str] = {
     "views/parent-edit.yaml": (
         "view: demo.Parent.edit\nentity: demo.Parent\nkind: form\n"
         "layout:\n- group: Parent\n  rows:\n  - - name\n"
-        "- collection: firsts\n  view: demo.Child.firsts.inline\n"
-        "  actions: [add, apply, remove]\n"
-        "- collection: seconds\n  view: demo.Child.seconds.inline\n"
-        "  actions: [add, apply, remove]\n"
+        "- collection: firsts\n  view: demo.Child.browse\n"
+        "- collection: seconds\n  view: demo.Child.browse\n"
     ),
-    "views/child-firsts-inline.yaml": (
-        "view: demo.Child.firsts.inline\nentity: demo.Child\n"
-        "kind: inline_edit\ncolumns:\n- label\n"
-    ),
-    "views/child-seconds-inline.yaml": (
-        "view: demo.Child.seconds.inline\nentity: demo.Child\n"
-        "kind: inline_edit\ncolumns:\n- label\n"
+    "views/child-browse.yaml": (
+        "view: demo.Child.browse\nentity: demo.Child\nkind: browse\n"
+        "columns:\n- label\n"
     ),
     "security/policies.yaml": (
         "permissions:\n- demo.all\nroles:\n  operator:\n    grants:\n    - demo.all\n"
@@ -141,14 +134,6 @@ TWO_COLLECTION_PROJECT: dict[str, str] = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "an associated collection left the record (phase 2, task 2); its "
-        "rows come back through the related edge and the TUI related pane "
-        "(tasks 3 and 6), which must make this pass again"
-    ),
-)
 def test_textual_form_with_two_collections_renders_both(
     tmp_path: Path,
 ) -> None:
@@ -159,7 +144,9 @@ def test_textual_form_with_two_collections_renders_both(
     silently skip the rest -- this test pinned that behaviour (`one table,
     once`) until each collection got a pane and ids of its own; now it pins
     the opposite: both tables mount, and the seeded child appears only in the
-    collection whose inverse it fills.
+    collection whose inverse it fills. Both collections are associated, so
+    each pane is a related list read through its own edge -- the rows are
+    not part of the parent.
     """
 
     project = tmp_path / "two"
@@ -171,10 +158,7 @@ def test_textual_form_with_two_collections_renders_both(
     model = compile_project(project)
     child = {"id": 1, "label": "First child", "first": 1, "second": None}
     repository = InMemoryRepository()
-    repository.seed(
-        "demo.Parent",
-        ({"id": 1, "name": "Root", "firsts": [child], "seconds": []},),
-    )
+    repository.seed("demo.Parent", ({"id": 1, "name": "Root"},))
     repository.seed("demo.Child", (child,))
     app = TideApp(
         model,
@@ -183,6 +167,7 @@ def test_textual_form_with_two_collections_renders_both(
             principal=Principal("demo:user", roles=frozenset({"operator"})),
             channel=Channel.TUI,
         ),
+        view_name="demo.Parent.browse",
     )
 
     async def scenario() -> None:
@@ -192,8 +177,16 @@ def test_textual_form_with_two_collections_renders_both(
             await _wait_until(pilot, lambda: isinstance(app.screen, RecordEditScreen))
             screen = app.screen
             assert isinstance(screen, RecordEditScreen)
-            firsts = screen.query_one("#collection-records-firsts", DataTable)
-            seconds = screen.query_one("#collection-records-seconds", DataTable)
+            firsts = screen.query_one("#related-records-firsts", DataTable)
+            seconds = screen.query_one("#related-records-seconds", DataTable)
+            await wait_until(
+                pilot,
+                lambda: "No " in str(
+                    screen.query_one("#related-status-seconds", Static).render()
+                )
+                and firsts.row_count == 1,
+                description="both related lists answered",
+            )
             assert firsts.row_count == 1
             assert seconds.row_count == 0
             assert len(screen.query(DataTable)) == 2
