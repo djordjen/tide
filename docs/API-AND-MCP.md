@@ -866,7 +866,12 @@ post_sales_invoice
 ```
 
 Schema content is rebuilt for the authenticated principal and omits fields the
-principal may not read. Record resources normalize the identity to the target
+principal may not read. An associated collection -- `crm.Customer.invoices`,
+which has no `cascade` -- is described with `related_by: customer`: its rows
+are not part of the record and never arrive with it, and an agent lists them
+by searching `sales.Invoice` with `customer eq <the customer's id>`, under the
+invoices' own list grant and row policies. An owned collection, whose rows
+do arrive with the record, has no `related_by`. Record resources normalize the identity to the target
 primary-key type, call `RecordsService.get()`, and preserve exact decimals,
 dates, nested records, and structured protected-field metadata. Search tools
 accept the same typed field/operator/value filters, ordered sort fields,

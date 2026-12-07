@@ -13,7 +13,12 @@ from typing import Any, Mapping
 from tide.compiler.expressions import evaluate_expression
 from tide.labels import humanize as _humanize
 from tide.observability import log_runtime_event
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_associated,
+)
 from tide.data import FilterCondition, QuerySpec, SortField
 from tide.presentation import field_alignment, field_label, record_display
 from tide.services import NO_REFERENCE_DISPLAYS, ReferenceDisplays
@@ -40,6 +45,15 @@ from .document import (
 )
 
 _RUNTIME_LOGGER = logging.getLogger("tide.runtime")
+
+REPORT_ROW_LIMIT = 500
+"""The most rows one report lists.
+
+A summary's `row_limit` may lower it and defaults to it; a record report's
+detail over an associated collection -- rows queried, not carried by the
+record -- is held to it. Either refuses beyond it rather than leave rows
+out, since a report missing rows looks exactly like a complete one.
+"""
 
 
 class ReportService:
@@ -274,7 +288,7 @@ class ReportService:
     ) -> TypedReport:
         entity = self.model.entity(str(report["entity"]))
         report_context = replace(context, channel=Channel.REPORT)
-        row_limit = int(report.get("row_limit", 500))
+        row_limit = int(report.get("row_limit", REPORT_ROW_LIMIT))
         query = report.get("query", {})
         group_definitions = tuple(report.get("group_by", ()))
         column_names = tuple(str(name) for name in report.get("columns", ()))
@@ -615,11 +629,32 @@ class ReportService:
     ) -> tuple[ReportTable, tuple[tuple[Any, ...], ...]]:
         source_name = str(detail["source"])
         source = entity.field(source_name)
-        raw_rows = _read_report_value(entity.name, source_name, record)
-        if not isinstance(raw_rows, (list, tuple)):
-            raise ValueError(f"report detail {source_name!r} is not a collection")
         assert source.target_entity is not None
         target = self.model.entity(source.target_entity)
+        raw_rows: Any
+        if collection_is_associated(source):
+            # Not part of the record: the rows are another entity's, read
+            # the way every surface reads them -- its own query, with the
+            # related edge, as this reader -- and named by that page.
+            page = self.records.query_page(
+                target.name,
+                QuerySpec(
+                    limit=REPORT_ROW_LIMIT,
+                    related=(entity.name, source_name, record[_primary_key(entity)]),
+                ),
+                context,
+            )
+            if page.next_cursor is not None:
+                raise ValueError(
+                    f"report detail {source_name!r} holds more than "
+                    f"{REPORT_ROW_LIMIT} rows, more than a report lists"
+                )
+            raw_rows = page.records
+            references = page.references
+        else:
+            raw_rows = _read_report_value(entity.name, source_name, record)
+            if not isinstance(raw_rows, (list, tuple)):
+                raise ValueError(f"report detail {source_name!r} is not a collection")
         fields = tuple(target.field(str(name)) for name in detail["columns"])
         columns = tuple(
             ReportColumn(

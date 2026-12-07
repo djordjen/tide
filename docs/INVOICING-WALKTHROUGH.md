@@ -76,6 +76,18 @@ Customer and Product codes use regular-expression edit masks. Names, lengths,
 required values, uniqueness, and permissions are enforced by shared services,
 so a REST or MCP client cannot bypass rules shown by the TUI.
 
+Open a customer and its invoices are listed beneath it -- an **Invoices** tab
+in the browser, a list under the customer's fields in the terminal. They are
+not part of the customer: `invoices` declares no `cascade`, so the customer
+edit view names the invoice browse for that section, and the list is the
+invoice query narrowed to this customer, a page at a time, under the
+invoices' own permissions. Saving the customer never touches them. In the
+browser the list sorts and filters by column, and a row opens as an invoice:
+in a new tab while the customer is being edited, so the draft is kept, and
+in place while it is only being read. An invoice's lines, which do declare
+`cascade`, are the opposite case: they are part of the invoice and are
+edited with it.
+
 ## Enter an invoice
 
 ![Invoice editor with header, line table, line editor, and separated action bars](images/tide-invoice-editor.svg)

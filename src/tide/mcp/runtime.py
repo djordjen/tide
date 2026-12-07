@@ -20,7 +20,12 @@ from tide.api.wire import (
 )
 from tide.labels import humanize as _humanize
 from tide.presentation import field_label
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity, NormalizedField
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_associated,
+)
 from tide.data import FilterCondition, QuerySpec, SortField, SummaryRequest
 from tide.mcp.contracts import (
     TideMcpActionSchema,
@@ -708,6 +713,9 @@ def _field_schema(field: NormalizedField) -> TideMcpFieldSchema:
         ),
         primary_key=bool(metadata.get("primary_key")),
         target=field.target_entity,
+        related_by=(
+            str(metadata["inverse"]) if collection_is_associated(field) else None
+        ),
         choices=tuple(str(item) for item in metadata.get("choices", ())),
         query_operators=operators,
     )

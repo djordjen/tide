@@ -405,7 +405,14 @@ bands:
 
 The executable v0.1 record subset is a secured `kind: record` report. Its query
 binds the entity primary key to one required parameter, so the runtime can
-perform an indexed, row-policy-aware `RecordsService.get`. The first
+perform an indexed, row-policy-aware `RecordsService.get`. A detail band over
+a collection the record owns (`lines`, which declares `cascade`) lists the rows
+the record carries. A detail band over an associated collection -- a customer
+report listing `invoices` -- lists the target's records through the target's
+own query with the related edge, as the reader: the invoices' list grant and
+row policies apply, and their references come named by that page. It lists
+up to 500 rows and refuses a record with more rather than print part of
+them. The first
 business-facing collection subset is `kind: summary`:
 
 ```yaml

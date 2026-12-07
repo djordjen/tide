@@ -293,6 +293,44 @@ def test_mcp_carries_no_invoices(invoicing: ApplicationModel) -> None:
     assert "invoices" not in record["record"]
 
 
+def test_the_mcp_schema_says_where_the_invoices_are(
+    invoicing: ApplicationModel,
+) -> None:
+    # The record will not carry them, so the schema names the query that
+    # will: invoices whose `customer` is this customer.
+    _repository, records = runtime("memory", invoicing)
+    actions = ActionService(invoicing, records)
+    configure_application_runtime(invoicing, records, actions)
+    service = RuntimeMcpService(
+        invoicing,
+        records,
+        actions=actions,
+        audits=AuditHistoryService(
+            invoicing, actions.execution_store, records, records.security
+        ),
+        reports=ReportService(invoicing, records),
+    )
+    context = RequestContext(
+        Principal("mcp:test", roles=frozenset({"sales_clerk"})),
+        channel=Channel.MCP,
+    )
+
+    customer = {
+        field.name: field
+        for field in service.entity_schema("crm.Customer", context).fields
+    }
+    invoice = {
+        field.name: field
+        for field in service.entity_schema("sales.Invoice", context).fields
+    }
+
+    assert customer["invoices"].type == "collection"
+    assert customer["invoices"].target == "sales.Invoice"
+    assert customer["invoices"].related_by == "customer"
+    # Lines are the invoice's own rows: they arrive with it.
+    assert invoice["lines"].related_by is None
+
+
 def test_the_remote_twin_carries_no_invoices() -> None:
     model, app = _server()
     with _http_client(app) as transport:

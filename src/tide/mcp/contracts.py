@@ -24,6 +24,12 @@ class TideMcpFieldSchema(BaseModel):
     read_only: bool = False
     primary_key: bool = False
     target: str | None = None
+    # An associated collection's rows are not part of the record and never
+    # arrive with it: they are the `target` records whose `related_by`
+    # reference names this record, listed by searching `target` with
+    # `related_by eq <this record's identity>`. Absent for a collection
+    # the record owns, whose rows arrive with it.
+    related_by: str | None = None
     choices: tuple[str, ...] = ()
     query_operators: tuple[TideFilterOperator, ...] = ()
 

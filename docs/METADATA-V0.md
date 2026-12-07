@@ -48,7 +48,12 @@ The v0.1 compiler checks:
 - field types against the v0.1 set: string, integer, decimal, boolean, date,
   datetime, choice, reference, and collection;
 - one primary key per entity and at most one integer concurrency token;
-- relationship targets, inverse fields, and collection ordering fields;
+- relationship targets, inverse fields, and collection ordering fields. A
+  collection that declares `cascade` is **owned**: its rows are part of the
+  record, read, edited and saved with it. One without `cascade` is
+  **associated**: rows of the target whose `inverse` names the record, never
+  part of it -- absent from the record on every surface and read through
+  the target's own query with the related edge;
 - display, search, view, and report field references;
 - semantic format and presentation-preset references;
 - action handler shape, explicit action access, and shortcut conflicts;
@@ -334,7 +339,9 @@ form while still appearing over REST and MCP.
 Reports have the same fail-closed access rule as actions: each report declares
 `permission` or explicitly sets `unrestricted: true`. A `kind: record` report
 binds one required parameter to its entity primary key and permits one
-collection detail band. A `kind: summary` report uses SQL-queryable direct
+collection detail band; over an associated collection the band is the
+target's own query narrowed to the record, bounded to 500 rows and failing
+beyond them. A `kind: summary` report uses SQL-queryable direct
 field comparisons joined by `and`, stable stored-field sorting, zero or more
 grouping fields, and one or more `count`/numeric `sum` aggregates. Summary
 source reads are bounded to `row_limit` (maximum 500) and fail rather than
