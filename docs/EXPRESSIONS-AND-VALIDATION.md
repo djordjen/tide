@@ -315,9 +315,11 @@ reference (`customer.full_name`). Such a field:
 
 What stays a value on the record and nothing more:
 
-- an expression that **reads a collection** (`count(lines)`, `sum(lines.total)`).
-  Declare it `stored` when a list must sort by it, or write the aggregate
-  directly in a named filter, which may count;
+- an expression that **reads an owned collection** (`count(lines)`,
+  `sum(lines.total)`). Declare it `stored` when a list must sort by it, or
+  write the aggregate directly in a named filter, which may count. One over
+  an associated collection is answered by the database
+  ([below](#calculated-fields-over-an-associated-collection));
 - text joined with `+` (`first_name + ' ' + last_name`): an addition to one
   database and a conversion error to another. `concat` joins text everywhere;
 - the several-argument `min` and `max`.
@@ -342,10 +344,17 @@ record. A validation, an appearance rule, an action's `enabled_when` or
 field are all evaluated on the record in hand, where those rows never are,
 so the compiler refuses one
 that reads `invoices` -- directly or through a reference, as in
-`count(customer.invoices)` on an invoice (`TIDE309`). Rules answered where
-the rows are read may: a named filter, a row policy and a `lookup_filter`
-count an associated collection in the query itself, and a virtual
-calculated field has the rows read for it.
+`count(customer.invoices)` on an invoice (`TIDE309`). On the customer itself
+the message names the remedy: declare a calculated field that counts them
+and read that. Rules answered where the rows are read may: a named filter,
+a row policy and a `lookup_filter` count an associated collection in the
+query itself, over the rows the reader may read, and are never checked
+again on a record in hand -- where a check comes after the read (a commit's
+update policy, a lookup's recheck at commit), the database is asked again
+about the row as it is stored then. Counting rows of the entity the rule
+belongs to (`count(customer.invoices)` in an invoice's filter) does not
+apply that entity's own row policies again inside the count: that is the
+guard that keeps a policy from recursing into itself.
 
 **A missing value** answers as it does [everywhere](#missing-values):
 `iif(amount >= 1000, 'large', 'small')` over a row with no amount is
@@ -354,6 +363,62 @@ calculated field has the rows read for it.
 On a SQL database the readiness check translates every calculated field, so
 one SQL cannot carry stops the server starting rather than failing the first
 person who sorts by it.
+
+### Calculated fields over an associated collection
+
+A customer's invoices are not part of the customer, so a calculated field
+that counts them is not worked out from the customer in hand: the database
+answers it where the invoices are -- for a whole page in one statement --
+and no invoice is read to do it.
+
+```yaml
+# models/crm/customer.yaml
+invoice_count:
+  type: integer
+  computed: {expression: "count(invoices)", materialization: virtual}
+invoiced:
+  type: decimal
+  precision: 12
+  scale: 2
+  computed: {expression: "sum(invoices.total)", materialization: virtual}
+busy:
+  type: boolean
+  computed: {expression: "invoice_count > 2", materialization: virtual}
+```
+
+Such a field folds its entity's **own** associated collection -- `count`,
+`sum`, `average`, `min`, `max`, `any`, `all` -- over the rows themselves,
+one stored field of them, or one calculated field of them that is one
+value from its own row (`any(invoices.is_draft)`); constants and the
+scalar functions may combine the folds. It reads nothing else of its
+record, so the stored row's answer is the draft's too. Another calculated
+field reads it like any field (`busy` above). Such a field:
+
+- **is a column to a query**: it sorts, filters and pages like the fields
+  above, on both adapters and every surface;
+- **counts what its reader may read** -- the counted entity's read row
+  policies and soft delete apply, so the count is the related list's
+  rows. A reader who may not read invoices at all reads it as protected,
+  and may not sort or filter by it;
+- **is never capped.** A customer with ten thousand invoices counts ten
+  thousand: only the answer leaves the database.
+
+Anything else that reads an associated collection is refused with the
+reason (`TIDE310`): a fold mixed with the record's own fields
+(`count(invoices) + length(code)`), a fold two lists deep
+(`count(invoices.lines)`), another record's list -- `count(customer.invoices)`
+on an invoice, or a calculated field reached through a reference
+(`customer.invoice_count`), which would be worked out from a row that holds
+no invoices -- text joined with `+`, and a collection with no `inverse`,
+where nothing on an invoice says which customer it belongs to.
+
+**The rules checked on a record see its calculated fields** -- every
+virtual one, not only these. A validation, an `immutable_when`, an
+appearance rule at commit and an action's `enabled_when` read the values
+the model works out, never masked for the person asking: a rule is the
+model's, and must not pass for one reader and fail for another. A record
+not yet saved counts an empty list. Write `assert: "invoice_count < 100"`;
+`count(invoices)` there is `TIDE309`.
 
 ## Named filters
 

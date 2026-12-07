@@ -157,9 +157,10 @@ database, or not at all.
 1. **Owned: loaded in batches.** No contract change; the statement counts
    fall here. Built (`f1d1678`).
 2. **Associated as related lists.** The wire change, the edge, the manifest
-   and all four surfaces.
+   and all four surfaces. Built (`0653480`..`cf6c71b`).
 3. **Database-answered aggregates and the refusals.** Calculated fields over
    associated collections, the new compile refusal, the row-policy recheck.
+   Built (`3381e64`..`87bd9d0`); the interim loads are gone.
 
 Each phase is a separate set of commits with its own gate.
 

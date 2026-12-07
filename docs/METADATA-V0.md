@@ -94,8 +94,14 @@ The v0.1 compiler checks:
   stored calculated field's `expression` -- reads no associated
   collection (one without `cascade`), however it reaches it: those rows
   are a list of another entity, not part of the record, and are absent
-  from it on every surface (`TIDE309`). A named filter, a row policy, a
-  `lookup_filter` and a virtual calculated field may still read one;
+  from it on every surface (`TIDE309`). A named filter, a row policy and
+  a `lookup_filter` may still read one -- the database answers them -- and
+  so may a virtual calculated field, within `TIDE310`;
+- a calculated field that reads an associated collection folds its own
+  entity's list -- `count`, `sum`, `average`, `min`, `max`, `any`, `all` --
+  and reads nothing else of its record; the database answers it. A fold
+  mixed with the record's fields, two lists deep, through a reference, or
+  over a collection with no `inverse` is refused (`TIDE310`);
 - a remote file field: `key` names stored text fields of the same entity,
   `size` a stored whole number, `filename` a text field (`TIDE298`), and it
   declares nothing an upload would read (`TIDE299`);
