@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from threading import RLock, get_ident
 from typing import Any, Iterable, Iterator, Mapping, Sequence
 
-from tide.calculated import CalculatedField, calculate
+from tide.calculated import AssociatedRows, calculate
 from tide.compiler.expressions import evaluate_expression
 from tide.data.repository import (
     DeleteCollection,
@@ -216,57 +216,81 @@ class InMemoryRepository:
             # identities.
             for record in records:
                 subject = dict(record)
-                self._derive_associated(
-                    subject, relationships.calculated, relationships
+                self._lay_associated(
+                    subject,
+                    {
+                        collection
+                        for field in relationships.calculated
+                        for collection in field.collections
+                    },
+                    relationships,
+                    root=entity,
                 )
                 for field in relationships.calculated:
                     for walk in field.walks:
-                        self._follow(subject, walk, relationships)
+                        self._follow(subject, walk, relationships, root=entity)
                 for field in relationships.calculated:
                     record[field.name] = calculate(field, subject)
-        follows = relationships is not None and bool(relationships.criteria_paths)
-        records = [
-            record
-            for record in records
-            if all(
-                bool(
-                    evaluate_expression(
-                        criteria,
-                        # The criteria read the row with its references
-                        # followed; the row that is returned keeps them as
-                        # the identities they are stored as.
-                        self._criteria_subject(record, relationships)
-                        if follows and relationships is not None
-                        else record,
-                        parameters=criteria_parameters,
-                    )
+        if row_criteria:
+            # The criteria read the row with its references followed and
+            # its associated rows laid on; the row that is returned keeps
+            # its references as identities and holds no associated rows.
+            records = [
+                record
+                for record in records
+                if self._meets(
+                    entity, record, row_criteria, criteria_parameters, relationships
                 )
-                for criteria in row_criteria
-            )
-        ]
+            ]
         for condition in filters:
             records = [
                 record for record in records if matches_filter(record, condition)
             ]
         return records
 
+    def _meets(
+        self,
+        entity: str,
+        record: Mapping[str, Any],
+        row_criteria: tuple[str, ...],
+        criteria_parameters: Mapping[str, Any],
+        plan: RelationshipLoadPlan | None,
+    ) -> bool:
+        subject = (
+            self._criteria_subject(entity, record, plan)
+            if plan is not None
+            else record
+        )
+        return all(
+            bool(evaluate_expression(criteria, subject, parameters=criteria_parameters))
+            for criteria in row_criteria
+        )
+
     def _criteria_subject(
         self,
+        entity: str,
         record: Mapping[str, Any],
         plan: RelationshipLoadPlan,
-    ) -> dict[str, Any]:
-        """A copy of ``record`` in which the criteria's references are rows.
+    ) -> Mapping[str, Any]:
+        """A copy of ``record`` as the plan's criteria read it.
 
         A stored row holds a reference as an identity, and an expression
         that walks ``customer.name`` needs the customer. Each declared walk
         is followed hop by hop -- through a loaded collection into every
         item -- and a target its read criteria refuse is as absent as one
         that was never there, which is what the SQL adapter's join answers.
+        An associated collection the criteria count is laid on the copy,
+        on the row itself and on any row a walk reaches, the way the SQL
+        adapter's subquery counts it.
         """
 
+        edges = [edge for edge in plan.associated if edge.source == entity]
+        if not edges and not plan.criteria_paths:
+            return record
         subject = deepcopy(dict(record))
+        self._lay_associated(subject, edges, plan, root=entity)
         for hops in plan.criteria_paths:
-            self._follow(subject, hops, plan)
+            self._follow(subject, hops, plan, root=entity)
         return subject
 
     def _follow(
@@ -274,6 +298,8 @@ class InMemoryRepository:
         current: dict[str, Any],
         hops: tuple[tuple[str, str], ...],
         plan: RelationshipLoadPlan,
+        *,
+        root: str,
     ) -> None:
         if not hops:
             return
@@ -284,7 +310,7 @@ class InMemoryRepository:
         if isinstance(value, (list, tuple)):
             for item in value:
                 if isinstance(item, dict):
-                    self._follow(item, rest, plan)
+                    self._follow(item, rest, plan, root=root)
             return
         if not isinstance(value, dict):
             stored = self._records.get(target, {}).get(value)
@@ -299,8 +325,14 @@ class InMemoryRepository:
                 current[name] = None
                 return
             value = deepcopy(stored)
+            self._lay_associated(
+                value,
+                [edge for edge in plan.associated if edge.source == target],
+                plan,
+                root=root,
+            )
             current[name] = value
-        self._follow(value, rest, plan)
+        self._follow(value, rest, plan, root=root)
 
     @scoped(writes=False)
     def distinct(
@@ -395,9 +427,8 @@ class InMemoryRepository:
                     depth=0,
                     stored=self._records,
                 )
-            if not all(
-                bool(evaluate_expression(criteria, result, parameters=criteria_parameters))
-                for criteria in row_criteria
+            if not self._meets(
+                entity, result, row_criteria, criteria_parameters, relationships
             ):
                 raise RowPolicyMismatch
             return result
@@ -410,6 +441,7 @@ class InMemoryRepository:
         *,
         row_criteria: tuple[str, ...] = (),
         criteria_parameters: Mapping[str, Any] = NO_PARAMETERS,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> dict[Any, dict[str, Any]]:
         """Return the stored scalars for ``identities`` the criteria admit.
 
@@ -429,20 +461,13 @@ class InMemoryRepository:
                 for identity in dict.fromkeys(identities)
                 if identity in stored
             }
-        return {
-            identity: values
-            for identity, values in found.items()
-            if all(
-                bool(
-                    evaluate_expression(
-                        criteria,
-                        values,
-                        parameters=criteria_parameters,
-                    )
+            return {
+                identity: values
+                for identity, values in found.items()
+                if self._meets(
+                    entity, values, row_criteria, criteria_parameters, relationships
                 )
-                for criteria in row_criteria
-            )
-        }
+            }
 
     @scoped(writes=False)
     def calculate(
@@ -464,29 +489,42 @@ class InMemoryRepository:
                 if row is None:
                     continue
                 subject = deepcopy(dict(row))
-                self._derive_associated(subject, wanted, relationships)
+                self._lay_associated(
+                    subject,
+                    {collection for field in wanted for collection in field.collections},
+                    relationships,
+                    root=entity,
+                )
                 result[identity] = {
                     field.name: calculate(field, subject) for field in wanted
                 }
         return result
 
-    def _derive_associated(
+    def _lay_associated(
         self,
         subject: dict[str, Any],
-        fields: Sequence[CalculatedField],
+        edges: Iterable[AssociatedRows],
         plan: RelationshipLoadPlan,
+        *,
+        root: str,
     ) -> None:
-        """Lay the associated rows ``fields`` fold onto ``subject``.
+        """Lay the associated rows ``edges`` name onto ``subject``.
 
         They are the target's own rows that point back at this one -- what
-        the SQL adapter's subquery counts -- held to the target's read
-        criteria and never capped: only the answer leaves here.
+        the SQL adapter's subquery counts -- held to the target's entity
+        criteria and never capped: only an answer leaves here. Rows of
+        ``root``, the entity whose rule is being worked out, are not held
+        to its criteria again: the SQL translator stops there too, so a
+        rule cannot recurse into itself.
         """
 
-        for associated in {
-            collection for field in fields for collection in field.collections
-        }:
+        for associated in edges:
             owner = subject.get(associated.key)
+            criteria = (
+                ()
+                if associated.target == root
+                else plan.criteria_for_entity(associated.target)
+            )
             subject[associated.field] = [
                 deepcopy(dict(row))
                 for row in self._records.get(associated.target, {}).values()
@@ -498,7 +536,7 @@ class InMemoryRepository:
                             criteria, row, parameters=plan.criteria_parameters
                         )
                     )
-                    for criteria in plan.criteria_for_entity(associated.target)
+                    for criteria in criteria
                 )
             ]
 
@@ -707,15 +745,8 @@ class InMemoryRepository:
             subject = _apply_relationship_plan(
                 entity, current, relationships, depth=0, stored=self._records
             )
-            if relationships.criteria_paths:
-                subject = self._criteria_subject(subject, relationships)
-        return all(
-            bool(
-                evaluate_expression(
-                    criteria, subject, parameters=criteria_parameters
-                )
-            )
-            for criteria in row_criteria
+        return self._meets(
+            entity, subject, row_criteria, criteria_parameters, relationships
         )
 
     def _delete_entity(
@@ -931,18 +962,7 @@ def _apply_relationship_plan(
         if load.source_entity != entity:
             continue
         relationship = f"{entity}.{load.field}"
-        if load.inverse is not None and load.source_key is not None:
-            # An associated collection is not kept inside its parent the way
-            # owned rows are: its rows are the target's own, found by the
-            # reference that points back -- what the SQL adapter reads too.
-            owner = result.get(load.source_key)
-            source_items: Any = [
-                row
-                for row in stored.get(load.target_entity, {}).values()
-                if owner is not None and row.get(load.inverse) == owner
-            ]
-        else:
-            source_items = result.get(load.field) or []
+        source_items: Any = result.get(load.field) or []
         if not isinstance(source_items, (list, tuple)):
             raise ValueError(f"relationship {relationship!r} is not a collection")
         if not all(isinstance(item, Mapping) for item in source_items):

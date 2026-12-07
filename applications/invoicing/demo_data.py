@@ -73,7 +73,6 @@ def _customer(
         "name": name,
         "email": email,
         "active": True,
-        "invoices": [],
     }
 
 

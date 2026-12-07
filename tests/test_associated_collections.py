@@ -110,8 +110,8 @@ def test_a_rule_checked_on_the_record_may_not_read_an_associated_collection(
 
 
 def test_rules_the_database_answers_may_read_one(tmp_path: Path) -> None:
-    """A query criterion, and a calculated field until phase 3 answers it in
-    the database, still read the rows where they are."""
+    """A query criterion and a calculated field read the rows where they
+    are: the database answers them (D2a), and no record carries the rows."""
 
     project = rewritten_project(
         tmp_path,

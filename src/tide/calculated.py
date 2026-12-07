@@ -59,12 +59,14 @@ class CalculationStep:
 
 @dataclass(frozen=True, slots=True)
 class AssociatedRows:
-    """An associated collection a calculated field folds.
+    """An associated collection a rule reads: ``source.field``.
 
     Its rows are the target's own, found by the reference that points back:
-    every ``target`` row whose ``inverse`` names the root row's ``key``.
+    every ``target`` row whose ``inverse`` names the ``source`` row's
+    ``key``. They are read to work a rule out, never to be shown.
     """
 
+    source: str
     field: str
     target: str
     inverse: str
@@ -115,6 +117,7 @@ def calculated_fields(
                 steps=tuple(steps),
                 collections=tuple(
                     AssociatedRows(
+                        source=entity.name,
                         field=str(name),
                         target=str(target),
                         inverse=str(entity.fields[str(name)].metadata["inverse"]),

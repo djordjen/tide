@@ -201,20 +201,15 @@ def test_a_customer_page_reads_no_invoices_and_no_lines(
 def test_children_still_leave_out_their_reference_to_the_parent(
     repository: SQLAlchemyRepository,
 ) -> None:
-    # The repository's contract, two levels down, through a plan that names
-    # the associated collection -- the only way it is read now. The service
-    # then projects every declared field, so a record read through it
-    # shows the key empty.
+    # The SQL adapter's contract, two levels down, through a plan that
+    # names the associated collection as a load. The service never does
+    # (an associated collection is never part of a record) but the adapter
+    # reads both kinds from the target table, and its rows drop the key
+    # back to the parent either way.
     seed_invoices(repository)
     plan = RelationshipLoadPlan(
         loads=(
-            RelationshipLoad(
-                "crm.Customer",
-                "invoices",
-                "sales.Invoice",
-                inverse="customer",
-                source_key="id",
-            ),
+            RelationshipLoad("crm.Customer", "invoices", "sales.Invoice"),
             RelationshipLoad(
                 "sales.Invoice", "lines", "sales.InvoiceLine", "line_number"
             ),

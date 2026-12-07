@@ -834,6 +834,45 @@ def _operator_name(node: ast.cmpop) -> str:
     return names.get(type(node), type(node).__name__)
 
 
+class _ExpressionPathCollector(ast.NodeVisitor):
+    def __init__(self) -> None:
+        self.paths: set[tuple[str, ...]] = set()
+
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        parts = _attribute_parts(node)
+        if parts:
+            self.paths.add(parts)
+
+    def visit_Name(self, node: ast.Name) -> None:
+        self.paths.add((node.id,))
+
+    def visit_Call(self, node: ast.Call) -> None:
+        for argument in node.args:
+            self.visit(argument)
+        for keyword in node.keywords:
+            self.visit(keyword.value)
+
+
+def expression_paths(expression: str) -> tuple[tuple[str, ...], ...]:
+    """Return the record paths an expression reads.
+
+    Policy criteria may name a ``$`` parameter, which is not valid Python, so
+    apply the same rewrite the evaluators use and drop the results: a parameter
+    is supplied by the caller, not read from the record.
+    """
+
+    rewritten = PARAMETER_PATTERN.sub(r"__tide_parameter_\1", expression)
+    collector = _ExpressionPathCollector()
+    collector.visit(ast.parse(rewritten, mode="eval"))
+    return tuple(
+        sorted(
+            path
+            for path in collector.paths
+            if not path[0].startswith("__tide_parameter_")
+        )
+    )
+
+
 def _attribute_parts(node: ast.Attribute) -> tuple[str, ...]:
     parts: list[str] = [node.attr]
     value = node.value

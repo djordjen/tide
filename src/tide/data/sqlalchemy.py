@@ -867,8 +867,13 @@ class SQLAlchemyRepository:
         *,
         row_criteria: tuple[str, ...] = (),
         criteria_parameters: Mapping[str, Any] = NO_PARAMETERS,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> dict[Any, dict[str, Any]]:
-        """Read the rows for ``identities`` with one statement per batch."""
+        """Read the rows for ``identities`` with one statement per batch.
+
+        A criterion counting rows of another table counts the ones the
+        plan's entity criteria admit, as every other read of this row does.
+        """
 
         wanted = list(dict.fromkeys(identities))
         if not wanted:
@@ -883,6 +888,7 @@ class SQLAlchemyRepository:
                 entity=normalized_entity,
                 columns=table.c,
                 tables=self._tables,
+                relationship_criteria=_plan_relationship_criteria(relationships),
                 parameters=criteria_parameters,
             )
             for criteria in row_criteria

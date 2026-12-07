@@ -423,8 +423,9 @@ class LyingRepository(CountingRepository):
         *,
         row_criteria: tuple[str, ...] = (),
         criteria_parameters: Any = None,
+        relationships: Any = None,
     ) -> dict[Any, dict[str, Any]]:
-        del row_criteria, criteria_parameters
+        del row_criteria, criteria_parameters, relationships
         return self._inner.get_many(entity, identities)
 
 

@@ -3350,6 +3350,8 @@ def _record_writable_fields(
         "update",
         values,
         context,
+    ) or not records.row_allowed_by_repository(
+        entity.name, "update", values.get(entity.primary_key.name), context
     ):
         return ()
     result: list[str] = []

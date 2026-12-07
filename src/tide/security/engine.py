@@ -5,8 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from tide.compiler.expressions import evaluate_expression
-from tide.compiler.normalized import ApplicationModel, NormalizedEntity
+from tide.compiler.expressions import evaluate_expression, expression_paths
+from tide.compiler.normalized import (
+    ApplicationModel,
+    NormalizedEntity,
+    collection_is_associated,
+)
 from tide.runtime.context import Principal, RequestContext
 from tide.runtime.errors import AuthorizationError
 
@@ -20,9 +24,34 @@ class ProtectedValue:
 PROTECTED = ProtectedValue()
 
 
+def criteria_reads_associated(
+    model: ApplicationModel, entity: str, criteria: str
+) -> bool:
+    """Whether ``criteria`` over ``entity`` steps onto an associated collection.
+
+    Through references or not: ``count(customer.invoices)`` on an invoice
+    reads rows no record in hand holds as surely as ``count(invoices)`` on
+    the customer does.
+    """
+
+    for path in expression_paths(criteria):
+        current: NormalizedEntity | None = model.entity(entity)
+        for part in path:
+            field = current.fields.get(part) if current is not None else None
+            if field is None:
+                break
+            if collection_is_associated(field):
+                return True
+            current = (
+                model.entity(field.target_entity) if field.target_entity else None
+            )
+    return False
+
+
 class SecurityEngine:
     def __init__(self, model: ApplicationModel) -> None:
         self.model = model
+        self._associated_reads: dict[tuple[str, str], bool] = {}
 
     def effective_permissions(self, principal: Principal) -> frozenset[str]:
         permissions = set(principal.permissions)
@@ -112,13 +141,45 @@ class SecurityEngine:
         *,
         include_soft_delete: bool = True,
     ) -> bool:
+        """Whether ``record`` meets the criteria a row in hand can answer.
+
+        A criterion reading rows the record does not hold -- an associated
+        collection -- is not among them: the repository answered it when
+        the row was read, and is asked again where it was not
+        (``answered_criteria``).
+        """
+
         parameters = self.policy_parameters(context)
         return all(
             bool(evaluate_expression(criteria, record, parameters=parameters))
             for criteria in self.row_criteria(
                 entity, operation, include_soft_delete=include_soft_delete
             )
+            if not self.reads_associated(entity, criteria)
         )
+
+    def answered_criteria(self, entity: str, operation: str) -> tuple[str, ...]:
+        """The criteria for ``operation`` only the repository can answer.
+
+        They read an associated collection, whose rows are the target's
+        own and never part of a record in hand (D2a).
+        """
+
+        return tuple(
+            criteria
+            for criteria in self.row_criteria(entity, operation)
+            if self.reads_associated(entity, criteria)
+        )
+
+    def reads_associated(self, entity: str, criteria: str) -> bool:
+        """Whether ``criteria`` over ``entity`` reads an associated collection."""
+
+        key = entity, criteria
+        cached = self._associated_reads.get(key)
+        if cached is None:
+            cached = criteria_reads_associated(self.model, entity, criteria)
+            self._associated_reads[key] = cached
+        return cached
 
     def row_criteria(
         self,

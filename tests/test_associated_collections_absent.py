@@ -211,8 +211,9 @@ def test_a_policy_and_a_calculated_field_still_count_the_invoices(
 def test_a_policy_recheck_still_refuses_a_customer_who_lost_the_rows(
     tmp_path: Path,
 ) -> None:
-    """The commit re-checks the update policy over rows the session no
-    longer holds, so it has to read them -- here they vanished in between."""
+    """The commit re-checks the update policy over rows the session never
+    held, so it asks the repository about the row as stored now -- here the
+    rows vanished in between."""
 
     model = compile_project(counted_project(tmp_path))
     repository, records = runtime("memory", model)

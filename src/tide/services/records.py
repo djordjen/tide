@@ -2,20 +2,19 @@
 
 from __future__ import annotations
 
-import ast
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from enum import StrEnum
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from tide.compiler.expressions import (
     EVALUATION_ERRORS,
-    PARAMETER_PATTERN,
     evaluate_expression,
+    expression_paths,
 )
 from tide.appearance import record_appearance
 from tide.compiler.normalized import (
@@ -43,7 +42,12 @@ from tide.data.repository import (
     soft_delete_marker,
     SortField,
 )
-from tide.calculated import CalculatedField, calculate, calculated_fields
+from tide.calculated import (
+    AssociatedRows,
+    CalculatedField,
+    calculate,
+    calculated_fields,
+)
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
 from tide.display import display_fields, record_display
 from tide.labels import declared_values
@@ -799,7 +803,7 @@ class RecordsService:
     ) -> bool:
         """Whether this principal may read every value an expression reads."""
 
-        for path in _expression_paths(expression):
+        for path in expression_paths(expression):
             current = self.model.entity(entity_name)
             for index, part in enumerate(path):
                 field = current.fields.get(part)
@@ -1029,59 +1033,116 @@ class RecordsService:
             result[name] = value
         return result
 
-    def _with_associated_rows(
+    def row_allowed_by_repository(
         self,
-        entity: NormalizedEntity,
+        entity_name: str,
+        operation: str,
         identity: Any,
-        values: Mapping[str, Any],
         context: RequestContext,
-        *,
-        operations: tuple[str, ...],
-    ) -> dict[str, Any]:
-        """``values`` plus the associated rows these operations' rules read.
+    ) -> bool:
+        """Whether the stored row meets the criteria only the repository answers.
 
-        Interim, until the repository answers such a rule itself (D2): a
-        record no longer holds them, so a row policy re-checked on the
-        record in hand -- or a calculated field shown with a commit's
-        answer -- has them read again. Nothing is read unless a declared
-        rule needs them.
+        A criterion counting rows the record does not hold (D2a) is not
+        re-evaluated over a record in hand: where no fresh read answered
+        it, the repository is asked about the row as it is stored now, in
+        one statement, and no related row comes back.
         """
 
-        plan = self._relationship_plan(entity.name, context, operations=operations)
-        if not any(load.inverse is not None for load in plan.loads):
-            return dict(values)
-        loaded = self.repository.get(entity.name, identity, relationships=plan)
-        return self._graft_associated(entity, values, loaded)
+        criteria = self.security.answered_criteria(entity_name, operation)
+        return not criteria or self._repository_admits(
+            entity_name, identity, criteria, context
+        )
 
-    def _graft_associated(
+    def _repository_admits(
+        self,
+        entity_name: str,
+        identity: Any,
+        criteria: tuple[str, ...],
+        context: RequestContext,
+    ) -> bool:
+        try:
+            self.repository.get(
+                entity_name,
+                identity,
+                row_criteria=criteria,
+                criteria_parameters=self.security.policy_parameters(context),
+                relationships=self._criteria_plan(entity_name, criteria, context),
+            )
+        except (RowPolicyMismatch, NotFoundError):
+            return False
+        return True
+
+    def _criteria_plan(
+        self,
+        entity_name: str,
+        criteria: Sequence[str],
+        context: RequestContext,
+    ) -> RelationshipLoadPlan:
+        """What a repository needs to answer ``criteria`` over stored rows.
+
+        Nothing is loaded to be shown: the related rows the criteria count
+        are named for an adapter holding plain rows, held to the reader's
+        entity criteria as every other read of them is.
+        """
+
+        return RelationshipLoadPlan(
+            entity_criteria=self._entity_read_criteria(),
+            associated=self._associated_rows(
+                _criteria_collection_edges(self.model, entity_name, criteria)
+            ),
+            criteria_paths=_criteria_reference_walks(self.model, entity_name, criteria),
+            criteria_parameters=self.security.policy_parameters(context),
+        )
+
+    def _associated_rows(
+        self, edges: Iterable[tuple[str, str]]
+    ) -> tuple[AssociatedRows, ...]:
+        """The associated collections among ``edges``, as a plan names them."""
+
+        result: list[AssociatedRows] = []
+        for source_name, field_name in sorted(set(edges)):
+            source = self.model.entity(source_name)
+            field = source.fields[field_name]
+            inverse = field.metadata.get("inverse")
+            if not (collection_is_associated(field) and field.target_entity and inverse):
+                continue
+            result.append(
+                AssociatedRows(
+                    source=source_name,
+                    field=field_name,
+                    target=str(field.target_entity),
+                    inverse=str(inverse),
+                    key=_primary_key(source),
+                )
+            )
+        return tuple(result)
+
+    def _require_stored_row(
         self,
         entity: NormalizedEntity,
+        operation: str,
         values: Mapping[str, Any],
-        loaded: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        result = dict(values)
-        for name, field in entity.fields.items():
-            if collection_is_associated(field):
-                if name in loaded:
-                    result[name] = loaded[name]
-                continue
-            items = values.get(name)
-            if not (field.target_entity and isinstance(items, list)):
-                continue
-            target = self.model.entity(field.target_entity)
-            key = _primary_key(target)
-            fresh = {
-                item.get(key): item
-                for item in loaded.get(name) or ()
-                if isinstance(item, Mapping)
-            }
-            result[name] = [
-                self._graft_associated(target, item, fresh.get(item.get(key), {}))
-                if isinstance(item, Mapping)
-                else item
-                for item in items
-            ]
-        return result
+        identity: Any,
+        context: RequestContext,
+    ) -> None:
+        """The row policy for ``operation`` over a row read earlier.
+
+        What the record in hand can answer is checked on it; a criterion
+        counting rows it does not hold is asked of the repository, for the
+        row as it is stored now -- the rows may have left in between.
+        """
+
+        self.security.require_row(
+            entity.name,
+            operation,
+            self._policy_values(entity.name, values, operation, context),
+            context,
+        )
+        if not self.row_allowed_by_repository(entity.name, operation, identity, context):
+            raise AuthorizationError(
+                f"{context.principal.identifier!r} may not {operation} this "
+                f"{entity.name} record"
+            )
 
     def _raise_if_soft_deleted(self, entity_name: str, identity: Any) -> None:
         """Answer "gone" for a deleted row a policy just refused.
@@ -1473,13 +1534,15 @@ class RecordsService:
             # application retrieves deleted objects when they are referenced
             # directly, and history must say what it pointed at. The real
             # read policies still decide.
+            read_criteria = self.security.row_criteria(
+                target_name, "read", include_soft_delete=False
+            )
             rows = self.repository.get_many(
                 target_name,
                 list(identities),
-                row_criteria=self.security.row_criteria(
-                    target_name, "read", include_soft_delete=False
-                ),
+                row_criteria=read_criteria,
                 criteria_parameters=self.security.policy_parameters(context),
+                relationships=self._criteria_plan(target_name, read_criteria, context),
             )
             for identity, values in rows.items():
                 if not self.security.row_allowed(
@@ -1604,40 +1667,12 @@ class RecordsService:
             self.security.authorize_entity(entity, "read", context)
         else:
             self.security.authorize_entity(entity, operation, context)
-        if not session.is_new and source is MutationSource.ACTION:
-            self.security.require_row(
-                entity.name,
-                "read",
-                self._policy_values(
-                    entity.name,
-                    self._with_associated_rows(
-                        entity,
-                        session.identity,
-                        session.original,
-                        context,
-                        operations=("read",),
-                    ),
-                    "read",
-                    context,
-                ),
-                context,
-            )
-        elif not session.is_new:
-            self.security.require_row(
-                entity.name,
-                "update",
-                self._policy_values(
-                    entity.name,
-                    self._with_associated_rows(
-                        entity,
-                        session.identity,
-                        session.original,
-                        context,
-                        operations=("update",),
-                    ),
-                    "update",
-                    context,
-                ),
+        if not session.is_new:
+            self._require_stored_row(
+                entity,
+                "read" if source is MutationSource.ACTION else "update",
+                session.original,
+                session.identity,
                 context,
             )
         self._enforce_changes(entity, session, context, source)
@@ -1661,7 +1696,7 @@ class RecordsService:
             *self._validate_entity(
                 entity.name, self.rule_values(entity.name, values, context)
             ),
-            *self._reference_filter_issues(entity, session, values),
+            *self._reference_filter_issues(entity, session, values, context),
             *self._attachment_issues(entity, session, values, context),
         ]
         # Errors always refuse; a warning refuses until its rule id is in the
@@ -1769,17 +1804,7 @@ class RecordsService:
         stored = self._record_only(entity, stored)
         session.mark_committed(stored)
         del original, was_new  # the audit entry was written with the record
-        return self._project(
-            entity,
-            self._with_associated_rows(
-                entity,
-                session.identity,
-                stored,
-                context,
-                operations=("read",),
-            ),
-            context,
-        )
+        return self._project(entity, stored, context)
 
     def _record_audit(
         self,
@@ -2176,6 +2201,7 @@ class RecordsService:
         entity: NormalizedEntity,
         session: RecordSession,
         values: dict[str, Any],
+        context: RequestContext,
     ) -> list[ValidationIssue]:
         """Refuse newly chosen rows a reference's lookup_filter excludes.
 
@@ -2188,7 +2214,9 @@ class RecordsService:
 
         issues: list[ValidationIssue] = []
         original: Mapping[str, Any] = {} if session.is_new else session.original
-        self._collect_reference_filter_issues(entity, values, original, issues)
+        self._collect_reference_filter_issues(
+            entity, values, original, issues, context
+        )
         return issues
 
     def _collect_reference_filter_issues(
@@ -2197,6 +2225,7 @@ class RecordsService:
         values: Mapping[str, Any],
         original: Mapping[str, Any],
         issues: list[ValidationIssue],
+        context: RequestContext,
     ) -> None:
         for field_name, field in entity.fields.items():
             metadata = field.metadata
@@ -2230,7 +2259,17 @@ class RecordsService:
                         )
                     )
                     continue
-                if declared and not evaluate_expression(str(declared), target_row):
+                if declared and not (
+                    # A filter counting the target's associated rows is the
+                    # picker's question, asked of the repository as it was.
+                    self._repository_admits(
+                        field.target_entity, value, (str(declared),), context
+                    )
+                    if self.security.reads_associated(
+                        field.target_entity, str(declared)
+                    )
+                    else evaluate_expression(str(declared), target_row)
+                ):
                     issues.append(
                         ValidationIssue(
                             "lookup_filter",
@@ -2252,6 +2291,7 @@ class RecordsService:
                         item,
                         original_children.get(item.get(child_key), {}),
                         issues,
+                        context,
                     )
 
     def _validate_entity(
@@ -2570,11 +2610,13 @@ class RecordsService:
                 }
             )
             if missing:
+                read_criteria = self.security.row_criteria(target, "read")
                 rows = self.repository.get_many(
                     target,
                     missing,
-                    row_criteria=self.security.row_criteria(target, "read"),
+                    row_criteria=read_criteria,
                     criteria_parameters=parameters,
+                    relationships=self._criteria_plan(target, read_criteria, context),
                 )
                 for identity in missing:
                     row = rows.get(identity)
@@ -2741,7 +2783,7 @@ class RecordsService:
             path[0]
             for expression in expressions
             if expression
-            for path in _expression_paths(str(expression))
+            for path in expression_paths(str(expression))
         ]
         while pending:
             name = pending.pop()
@@ -2776,10 +2818,10 @@ class RecordsService:
         """What a read of ``entity_name`` loads beside its own rows.
 
         ``criteria`` are the declared rules this one query added by name --
-        a lookup filter, a view's named filter. A collection they count is
-        loaded whoever is asking, the way a policy's is, and the references
-        they walk are named so a repository holding plain rows can follow
-        them.
+        a lookup filter, a view's named filter. An associated collection
+        they count is named, the way a policy's is, and the references they
+        walk too, so a repository holding plain rows can follow them; an
+        owned one a rule needs is loaded whoever is asking.
         """
 
         loads: dict[tuple[str, str], RelationshipLoad] = {}
@@ -2837,21 +2879,9 @@ class RecordsService:
                     )
                     visit(target.name, ("read",), visible)
                     continue
-                # Associated rows are never shown as part of a record, so
-                # they are read only for a rule that counts them -- a row
-                # policy, a named criterion, a virtual calculated field.
-                # Interim until the database answers those (phase 3).
-                if not needed:
-                    continue
-                loads[(current_name, field_name)] = RelationshipLoad(
-                    source_entity=current_name,
-                    field=field_name,
-                    target_entity=target.name,
-                    order_by=field.metadata.get("order_by"),
-                    inverse=str(field.metadata.get("inverse") or "") or None,
-                    source_key=_primary_key(current),
-                )
-                visit(target.name, ("read",), False)
+                # Associated rows are never part of a record: a rule that
+                # counts them is answered by the repository, which the plan
+                # names them to (`associated`) and nothing loads.
 
         # A rule declared further down can name an edge of an entity the
         # walk has already passed; walk again until nothing new is loaded.
@@ -2864,6 +2894,7 @@ class RecordsService:
         return RelationshipLoadPlan(
             loads=tuple(loads.values()),
             entity_criteria=self._entity_read_criteria(),
+            associated=self._associated_rows(required),
             calculated=self._calculated_fields(self.model.entity(entity_name)),
             criteria_paths=declared_walks,
             criteria_parameters=self.security.policy_parameters(context),
@@ -2972,7 +3003,7 @@ class RecordsService:
         paths = {
             path
             for criteria in self.security.row_criteria(entity_name, operation)
-            for path in _expression_paths(criteria)
+            for path in expression_paths(criteria)
             if path and path[0] in entity.fields
         }
         if not paths:
@@ -3239,45 +3270,6 @@ def _delete_collections(model: ApplicationModel) -> tuple[DeleteCollection, ...]
     )
 
 
-class _ExpressionPathCollector(ast.NodeVisitor):
-    def __init__(self) -> None:
-        self.paths: set[tuple[str, ...]] = set()
-
-    def visit_Attribute(self, node: ast.Attribute) -> None:
-        parts = _attribute_parts(node)
-        if parts:
-            self.paths.add(parts)
-
-    def visit_Name(self, node: ast.Name) -> None:
-        self.paths.add((node.id,))
-
-    def visit_Call(self, node: ast.Call) -> None:
-        for argument in node.args:
-            self.visit(argument)
-        for keyword in node.keywords:
-            self.visit(keyword.value)
-
-
-def _expression_paths(expression: str) -> tuple[tuple[str, ...], ...]:
-    """Return the record paths an expression reads.
-
-    Policy criteria may name a ``$`` parameter, which is not valid Python, so
-    apply the same rewrite the evaluators use and drop the results: a parameter
-    is supplied by the caller, not read from the record.
-    """
-
-    rewritten = PARAMETER_PATTERN.sub(r"__tide_parameter_\1", expression)
-    collector = _ExpressionPathCollector()
-    collector.visit(ast.parse(rewritten, mode="eval"))
-    return tuple(
-        sorted(
-            path
-            for path in collector.paths
-            if not path[0].startswith("__tide_parameter_")
-        )
-    )
-
-
 def _virtual_collection_edges(
     model: ApplicationModel, entity: NormalizedEntity
 ) -> set[tuple[str, str]]:
@@ -3329,7 +3321,7 @@ def _criteria_collection_edges(
 
     edges: set[tuple[str, str]] = set()
     for expression in criteria:
-        for path in _expression_paths(expression):
+        for path in expression_paths(expression):
             current = model.entity(entity_name)
             for part in path:
                 field = current.fields.get(part)
@@ -3357,7 +3349,7 @@ def _criteria_reference_walks(
 
     walks: set[tuple[tuple[str, str], ...]] = set()
     for expression in criteria:
-        for path in _expression_paths(expression):
+        for path in expression_paths(expression):
             current = model.entity(entity_name)
             hops: list[tuple[str, str]] = []
             through_reference = False
@@ -3373,18 +3365,6 @@ def _criteria_reference_walks(
             if through_reference:
                 walks.add(tuple(hops))
     return tuple(sorted(walks))
-
-
-def _attribute_parts(node: ast.Attribute) -> tuple[str, ...]:
-    parts: list[str] = [node.attr]
-    value = node.value
-    while isinstance(value, ast.Attribute):
-        parts.append(value.attr)
-        value = value.value
-    if not isinstance(value, ast.Name):
-        return ()
-    parts.append(value.id)
-    return tuple(reversed(parts))
 
 
 def _field_duplicates(field: NormalizedField) -> bool:

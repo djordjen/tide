@@ -18,7 +18,7 @@ from typing import (
     runtime_checkable,
 )
 
-from tide.calculated import CalculatedField
+from tide.calculated import AssociatedRows, CalculatedField
 
 
 NO_PARAMETERS: Mapping[str, Any] = MappingProxyType({})
@@ -92,20 +92,18 @@ class RelationshipLoad:
     field: str
     target_entity: str
     order_by: str | None = None
-    # Set only for an associated collection (one without `cascade`), which
-    # is loaded only when a rule needs its rows: they are the target's own
-    # rows whose ``inverse`` names the source row's ``source_key``. An
-    # adapter that keeps owned rows inside their parent derives these
-    # instead of reading the parent; a SQL adapter reads both kinds from
-    # the target table either way.
-    inverse: str | None = None
-    source_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RelationshipLoadPlan:
+    # Owned collections only: an associated one is never part of a record.
     loads: tuple[RelationshipLoad, ...] = ()
     entity_criteria: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    # The associated collections the criteria read. A SQL adapter answers
+    # them inside the statement and needs nothing here; an adapter holding
+    # plain rows lays them on the copy it evaluates a criterion over --
+    # held to the target's entity criteria, never capped, never returned.
+    associated: tuple[AssociatedRows, ...] = ()
     # The root entity's queryable calculated fields. A SQL adapter
     # translates one from the model when a query names it; an adapter
     # holding plain rows works each out, so a filter, a sort, a page
@@ -552,8 +550,13 @@ class Repository(Protocol):
         *,
         row_criteria: tuple[str, ...] = (),
         criteria_parameters: Mapping[str, Any] = NO_PARAMETERS,
+        relationships: RelationshipLoadPlan | None = None,
     ) -> dict[Any, dict[str, Any]]:
         """Return the stored rows for ``identities``, keyed by identity.
+
+        ``relationships`` says what the criteria read beyond the row: the
+        entity criteria a counted target is held to, and the associated
+        rows an adapter holding plain rows must lay on to evaluate them.
 
         An identity the criteria refuse and an identity that is not there
         are both simply absent: the caller asked about rows it already holds
