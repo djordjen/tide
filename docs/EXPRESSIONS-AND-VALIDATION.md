@@ -380,7 +380,15 @@ missing, as a join to it finds nothing. At commit the walk is the model's,
 not the saver's: a field of the customer the saver may not read is still
 read. A stored calculated field may walk a reference too, and stores what
 it read when its record was saved: renaming the customer later does not
-change an invoice already saved.
+change an invoice already saved. What a reader is *shown* walks as that
+reader reads -- the appearance on a record and on every row of a page, the
+fields open to edit and the actions offered (`_tide` on the wire), a record
+report's expressions: the rows are read once for the page, and a value
+withheld from the reader is withheld at the end of the walk too, so a
+condition reading it cannot be evaluated for them. A lock then holds, an
+action is not offered, an emphasis paints nothing, and a report refuses, as
+it refuses a protected field. The terminal's form and list still judge a
+record in hand without its walks; they are next.
 
 **A missing value** answers as it does [everywhere](#missing-values):
 `iif(amount >= 1000, 'large', 'small')` over a row with no amount is

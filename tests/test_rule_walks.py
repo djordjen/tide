@@ -17,21 +17,34 @@ support (`SUP`, 240.00) and the Annual license (`LIC`, 1200.00).
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
+import httpx
 import pytest
 from invoicing_variants import rewritten_project
-from test_associated_collections_absent import ADAPTERS, clerk, runtime
+from sqlalchemy import event
+from test_associated_collections_absent import TOKEN, ADAPTERS, clerk, runtime
 
 from tide import compile_project
-from tide.runtime import ActionDisabled, ImmutableFieldError, ValidationFailed
+from tide.api.server import DevelopmentTokenAuthenticator, build_fastapi_app
+from tide.data import QuerySpec, SortField, SQLAlchemyRepository
+from tide.reporting import ReportService
+from tide.runtime import (
+    ActionDisabled,
+    AuthorizationError,
+    ImmutableFieldError,
+    Principal,
+    ValidationFailed,
+)
 from tide.runtime.application import configure_application_runtime
 from tide.services import ActionService, RecordsService
 
 INVOICE = "models/sales/invoice.yaml"
 LINE = "models/sales/invoice_line.yaml"
+REPORT = "reports/sales/invoice.yaml"
 MORA_INVOICE, LOV_INVOICE = 2, 3
 MORA, LOV = 2, 3
 
@@ -361,3 +374,286 @@ def test_a_row_the_saver_may_not_read_reads_as_empty(
 
     assert _save(records, LOV_INVOICE, currency="USD")["currency"] == "USD"
     assert _refused_rules(records, MORA_INVOICE, currency="USD") == {"walked"}
+
+
+# --- What a reader is shown: the record's state, a page, a report ---------
+
+
+def _app(records: RecordsService, actions: ActionService, role: str) -> Any:
+    return build_fastapi_app(
+        records.model,
+        records,
+        DevelopmentTokenAuthenticator(
+            TOKEN, Principal(f"api:{role}", roles=frozenset({role}))
+        ),
+        actions=actions,
+        reports=ReportService(records.model, records),
+    )
+
+
+def _get(app: Any, *urls: str) -> list[dict[str, Any]]:
+    async def fetch() -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            responses = [
+                await client.get(url, headers={"Authorization": f"Bearer {TOKEN}"})
+                for url in urls
+            ]
+        for response in responses:
+            assert response.status_code == 200, response.text
+        return [response.json() for response in responses]
+
+    return asyncio.run(fetch())
+
+
+def _painted(record: Mapping[str, Any]) -> str | None:
+    return ((record.get("_tide") or {}).get("appearance") or {}).get("record")
+
+
+_MORA_PAINTED = (
+    INVOICE,
+    "appearance:\n",
+    "appearance:\n"
+    "  - name: mora\n"
+    "    when: \"customer.code == 'MORA'\"\n"
+    "    emphasis: danger\n",
+)
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_record_and_a_page_are_painted_by_the_customer_they_walk_to(
+    tmp_path: Path, adapter: str
+) -> None:
+    records, actions = _services(tmp_path, adapter, [_MORA_PAINTED])
+    app = _app(records, actions, "sales_clerk")
+
+    mora, lov, page = _get(
+        app,
+        f"/api/v1/invoices/{MORA_INVOICE}",
+        f"/api/v1/invoices/{LOV_INVOICE}",
+        "/api/v1/invoices",
+    )
+
+    assert _painted(mora) == "danger"
+    assert _painted(lov) is None
+    assert [row["id"] for row in page["records"] if _painted(row) == "danger"] == [
+        2,
+        5,
+        8,
+    ]
+    # The verdict reads the walk; the record still names its customer.
+    assert mora["customer"] == MORA
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_the_fields_open_to_edit_read_the_customer_they_walk_to(
+    tmp_path: Path, adapter: str
+) -> None:
+    records, actions = _services(
+        tmp_path,
+        adapter,
+        [
+            (
+                INVOICE,
+                "  currency:\n",
+                "  currency:\n    immutable_when: \"customer.code == 'MORA'\"\n",
+            )
+        ],
+    )
+    app = _app(records, actions, "sales_clerk")
+
+    mora, lov = _get(
+        app, f"/api/v1/invoices/{MORA_INVOICE}", f"/api/v1/invoices/{LOV_INVOICE}"
+    )
+
+    assert "currency" not in mora["_tide"]["writable_fields"]
+    assert "invoice_date" in mora["_tide"]["writable_fields"]
+    assert "currency" in lov["_tide"]["writable_fields"]
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_the_actions_offered_read_the_customer_they_walk_to(
+    tmp_path: Path, adapter: str
+) -> None:
+    records, actions = _services(
+        tmp_path,
+        adapter,
+        [
+            (
+                INVOICE,
+                '    enabled_when: "count(lines) > 0"\n',
+                "    enabled_when: \"count(lines) > 0 and customer.code != 'MORA'\"\n",
+            )
+        ],
+    )
+    app = _app(records, actions, "sales_clerk")
+
+    mora, lov = _get(
+        app, f"/api/v1/invoices/{MORA_INVOICE}", f"/api/v1/invoices/{LOV_INVOICE}"
+    )
+
+    assert mora["_tide"]["actions"]["post"] == {"visible": True, "enabled": False}
+    assert lov["_tide"]["actions"]["post"] == {"visible": True, "enabled": True}
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_verdict_reads_only_what_its_reader_may_read(
+    tmp_path: Path, adapter: str
+) -> None:
+    """A colour is a claim about the data, so it is never a way around a grant.
+
+    The summary viewer reads invoices and nothing of customers: a rule over
+    the customer's code cannot be evaluated for them, and paints nothing.
+    """
+
+    records, actions = _services(tmp_path, adapter, [_MORA_PAINTED])
+
+    (clerk_view,) = _get(
+        _app(records, actions, "sales_clerk"), f"/api/v1/invoices/{MORA_INVOICE}"
+    )
+    viewer, viewer_page = _get(
+        _app(records, actions, "summary_viewer"),
+        f"/api/v1/invoices/{MORA_INVOICE}",
+        "/api/v1/invoices",
+    )
+
+    assert _painted(clerk_view) == "danger"
+    assert _painted(viewer) is None
+    assert not [row for row in viewer_page["records"] if _painted(row) == "danger"]
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_report_line_reads_the_customer_it_walks_to(
+    tmp_path: Path, adapter: str
+) -> None:
+    records, _actions = _services(
+        tmp_path,
+        adapter,
+        [
+            (
+                REPORT,
+                "  record_header:\n",
+                "  record_header:\n"
+                '    - expression: "customer.code"\n'
+                "      label: Customer code\n",
+            )
+        ],
+    )
+
+    document = ReportService(records.model, records).build_for_record(
+        "sales.invoice", MORA_INVOICE, clerk()
+    )
+
+    assert ("Customer code", "MORA") in {
+        (value.label, value.text) for value in document.record_values
+    }
+
+
+def test_a_page_reads_the_customers_its_verdicts_walk_to_once(
+    tmp_path: Path,
+) -> None:
+    records, _actions = _services(tmp_path, "sql", [_MORA_PAINTED])
+    page = records.query(
+        "sales.Invoice", QuerySpec(sort=(SortField("id"),)), clerk()
+    )
+    repository = records.repository
+    assert isinstance(repository, SQLAlchemyRepository)
+    statements: list[str] = []
+
+    @event.listens_for(repository.engine, "before_cursor_execute")
+    def capture(_connection, _cursor, statement, *_rest) -> None:  # type: ignore[no-untyped-def]
+        statements.append(statement)
+
+    states = records.state_values("sales.Invoice", page, clerk())
+
+    assert len(page) == 9
+    assert [state["customer"]["code"] for state in states][:3] == [
+        "ADRIA",
+        "MORA",
+        "LOV",
+    ]
+    assert len([text for text in statements if "crm_customer" in text]) == 1
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_field_withheld_at_the_end_of_a_walk_stays_withheld(
+    tmp_path: Path, adapter: str
+) -> None:
+    """The guard reaches the row a walk laid, not only the record's own fields.
+
+    Here the clerk reads customers but not their code; the auditor reads
+    both. A withheld value compared with `!=` is unequal to everything, so
+    unguarded the rule would paint every invoice for the clerk; guarded it
+    cannot be evaluated and paints nothing. At commit the rule is the
+    model's, and still refuses the clerk's save of Mora's invoice.
+    """
+
+    records, actions = _services(
+        tmp_path,
+        adapter,
+        [
+            (
+                INVOICE,
+                "appearance:\n",
+                "appearance:\n"
+                "  - name: not_lov\n"
+                "    when: \"customer.code != 'LOV'\"\n"
+                "    emphasis: danger\n",
+            ),
+            _validation("customer.code != 'MORA'"),
+            (
+                "security/policies.yaml",
+                "field_policies:\n",
+                "field_policies:\n"
+                "  - entity: crm.Customer\n"
+                "    field: code\n"
+                "    read: crm.customer.audit\n"
+                "\n",
+            ),
+        ],
+    )
+
+    (clerk_view,) = _get(
+        _app(records, actions, "sales_clerk"), f"/api/v1/invoices/{MORA_INVOICE}"
+    )
+    (auditor_view,) = _get(
+        _app(records, actions, "auditor"), f"/api/v1/invoices/{MORA_INVOICE}"
+    )
+
+    assert _painted(clerk_view) is None
+    assert _painted(auditor_view) == "danger"
+    assert _refused_rules(records, MORA_INVOICE, currency="USD") == {"walked"}
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_report_refuses_a_walk_to_a_value_its_reader_may_not_read(
+    tmp_path: Path, adapter: str
+) -> None:
+    records, _actions = _services(
+        tmp_path,
+        adapter,
+        [
+            (
+                REPORT,
+                "  record_header:\n",
+                "  record_header:\n"
+                '    - expression: "customer.code"\n'
+                "      label: Customer code\n",
+            ),
+            (
+                "security/policies.yaml",
+                "field_policies:\n",
+                "field_policies:\n"
+                "  - entity: crm.Customer\n"
+                "    field: code\n"
+                "    read: crm.customer.audit\n"
+                "\n",
+            ),
+        ],
+    )
+
+    with pytest.raises(AuthorizationError, match="protected in this report"):
+        ReportService(records.model, records).build_for_record(
+            "sales.invoice", MORA_INVOICE, clerk()
+        )

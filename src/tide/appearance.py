@@ -36,6 +36,10 @@ def _no_fields() -> Mapping[str, str]:
     return MappingProxyType({})
 
 
+class WithheldValue(ValueError):
+    """A condition read a value its reader may not see."""
+
+
 class GuardedConditionValues(Mapping[str, Any]):
     """A record view that refuses to hand a condition a withheld value.
 
@@ -45,7 +49,9 @@ class GuardedConditionValues(Mapping[str, Any]):
     record, an emphasis that means something the data may not. Reading a
     withheld value raises instead, which ``EVALUATION_ERRORS`` already
     treats as "this condition cannot be evaluated"; a rule that never
-    touches the withheld field still answers.
+    touches the withheld field still answers. The guard reaches every row
+    the record holds -- one a walk laid there, an owned row -- so a value
+    withheld from its reader stays withheld at the end of ``customer.code``.
     """
 
     __slots__ = ("_values",)
@@ -56,7 +62,19 @@ class GuardedConditionValues(Mapping[str, Any]):
     def __getitem__(self, key: str) -> Any:
         value = self._values[key]
         if value is PROTECTED:
-            raise ValueError(f"the value of {key!r} is withheld")
+            raise WithheldValue(f"the value of {key!r} is withheld")
+        if isinstance(value, Mapping) and not isinstance(
+            value, GuardedConditionValues
+        ):
+            return GuardedConditionValues(value)
+        if isinstance(value, list):
+            return [
+                GuardedConditionValues(item)
+                if isinstance(item, Mapping)
+                and not isinstance(item, GuardedConditionValues)
+                else item
+                for item in value
+            ]
         return value
 
     def __iter__(self) -> Any:

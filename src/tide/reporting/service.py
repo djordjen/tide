@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Mapping
 
+from tide.appearance import GuardedConditionValues, WithheldValue
 from tide.compiler.expressions import evaluate_expression
 from tide.labels import humanize as _humanize
 from tide.observability import log_runtime_event
@@ -135,6 +136,24 @@ class ReportService:
             report_context,
         )
         bands = report["bands"]
+        # The expressions read the record with the rows they walk to,
+        # laid as this reader reads them; a field item reads the record.
+        (walked,) = self.records.walked_values(
+            entity.name,
+            (record,),
+            [
+                item["expression"]
+                for band in (
+                    "report_header",
+                    "record_header",
+                    "report_footer",
+                    "page_footer",
+                )
+                for item in bands.get(band, ())
+                if "expression" in item
+            ],
+            report_context,
+        )
         header_text, header_values = self._content_values(
             entity,
             record,
@@ -142,6 +161,7 @@ class ReportService:
             parameter_values,
             report_context,
             references,
+            walked=walked,
         )
         record_text, record_values = self._content_values(
             entity,
@@ -150,6 +170,7 @@ class ReportService:
             parameter_values,
             report_context,
             references,
+            walked=walked,
         )
         footer_text, footer_values = self._content_values(
             entity,
@@ -158,6 +179,7 @@ class ReportService:
             parameter_values,
             report_context,
             references,
+            walked=walked,
         )
         detail, detail_values = self._detail(
             entity,
@@ -170,6 +192,7 @@ class ReportService:
             record,
             bands.get("page_footer", ()),
             parameter_values,
+            walked=walked,
         )
         title = header_text[0] if header_text else str(report["title"])
         extra_header = tuple(header_text[1:]) + tuple(record_text)
@@ -582,6 +605,8 @@ class ReportService:
         parameters: Mapping[str, Any],
         context: RequestContext,
         references: ReferenceDisplays = NO_REFERENCE_DISPLAYS,
+        *,
+        walked: Mapping[str, Any] | None = None,
     ) -> tuple[tuple[str, ...], tuple[ReportValue, ...]]:
         texts: list[str] = []
         values: list[ReportValue] = []
@@ -608,7 +633,11 @@ class ReportService:
                 )
                 continue
             expression = str(item["expression"])
-            raw = evaluate_expression(expression, record, parameters=parameters)
+            raw = _report_expression(
+                expression,
+                record if walked is None else walked,
+                parameters=parameters,
+            )
             text = self._format_scalar(raw, item.get("format"))
             values.append(
                 ReportValue(
@@ -698,6 +727,8 @@ class ReportService:
         record: Mapping[str, Any],
         items: tuple[Mapping[str, Any], ...],
         parameters: Mapping[str, Any],
+        *,
+        walked: Mapping[str, Any] | None = None,
     ) -> str:
         parts: list[str] = []
         for item in items:
@@ -714,9 +745,9 @@ class ReportService:
             else:
                 parts.append(
                     str(
-                        evaluate_expression(
+                        _report_expression(
                             str(item["expression"]),
-                            record,
+                            record if walked is None else walked,
                             parameters=parameters,
                             globals_={
                                 "page_number": "{page_number}",
@@ -897,6 +928,32 @@ def _accumulate(
         raw = _read_report_value(entity_name, str(aggregate["field"]), record)
         if raw is not None:
             values[index] = Decimal(values[index]) + Decimal(raw)
+
+
+def _report_expression(
+    expression: str,
+    values: Mapping[str, Any],
+    *,
+    parameters: Mapping[str, Any],
+    globals_: Mapping[str, Any] | None = None,
+) -> Any:
+    """One report expression's value, refused when it reads a withheld one.
+
+    The same refusal a field item gets: a report does not print what
+    its reader may not read, here or at the end of a walk.
+    """
+
+    try:
+        return evaluate_expression(
+            expression,
+            GuardedConditionValues(values),
+            parameters=parameters,
+            **({} if globals_ is None else {"globals_": globals_}),
+        )
+    except WithheldValue as error:
+        raise AuthorizationError(
+            f"expression {expression!r} reads a value protected in this report"
+        ) from error
 
 
 def _read_report_value(

@@ -217,6 +217,7 @@ class RecordsService:
         self._rule_calculation_cache: dict[str, frozenset[str]] = {}
         self._rule_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
         self._stored_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
+        self._state_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
         self._criteria_reach_cache: dict[
             tuple[tuple[str, tuple[str, ...]], ...],
             tuple[
@@ -2969,6 +2970,65 @@ class RecordsService:
         self._work_rule_values(entity, [held], context)
         return held
 
+    def walked_values(
+        self,
+        entity_name: str,
+        records: Sequence[Mapping[str, Any]],
+        expressions: Iterable[object],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        """Copies of ``records`` as read, with the rows ``expressions`` walk to.
+
+        For what a reader is shown -- a verdict on the record, a report's
+        line -- so each row is laid as this principal reads it: a value
+        withheld from them is withheld there too, and a condition reading
+        it cannot be evaluated for them (``GuardedConditionValues``). Read
+        once for all of ``records``. The records themselves are untouched.
+        """
+
+        entity = self.model.entity(entity_name)
+        return self._walked(
+            entity,
+            records,
+            expression_walks(entity, self.model.entities, expressions),
+            context,
+        )
+
+    def state_values(
+        self,
+        entity_name: str,
+        records: Sequence[Mapping[str, Any]],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        """``walked_values`` for what a record's state is judged by.
+
+        Its appearance rules, its fields' ``immutable_when`` and its
+        actions' conditions: the verdicts REST sends beside a record and a
+        page, read by every renderer.
+        """
+
+        entity = self.model.entity(entity_name)
+        walks = self._state_walk_cache.get(entity.name)
+        if walks is None:
+            walks = expression_walks(
+                entity, self.model.entities, _state_expressions(entity)
+            )
+            self._state_walk_cache[entity.name] = walks
+        return self._walked(entity, records, walks, context)
+
+    def _walked(
+        self,
+        entity: NormalizedEntity,
+        records: Sequence[Mapping[str, Any]],
+        walks: Mapping[Walk, frozenset[str]],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        if not walks:
+            return [dict(record) for record in records]
+        copies = [self._held(entity, record) for record in records]
+        self._lay_walks(copies, walks, context, masked=True)
+        return copies
+
     def _work_rule_values(
         self,
         entity: NormalizedEntity,
@@ -3786,6 +3846,20 @@ def _rule_expressions(entity: NormalizedEntity) -> list[Any]:
             for rule in entity.metadata.get("validations", ())
             for part in ("when", "assert")
         ),
+        *(field.metadata.get("immutable_when") for field in entity.fields.values()),
+        *(rule.get("when") for rule in entity.metadata.get("appearance") or ()),
+        *(
+            action.get(part)
+            for action in entity.actions.values()
+            for part in ("visible_when", "enabled_when")
+        ),
+    ]
+
+
+def _state_expressions(entity: NormalizedEntity) -> list[Any]:
+    """Every condition a record's state on the wire is judged by."""
+
+    return [
         *(field.metadata.get("immutable_when") for field in entity.fields.values()),
         *(rule.get("when") for rule in entity.metadata.get("appearance") or ()),
         *(

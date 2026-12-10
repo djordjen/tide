@@ -2680,9 +2680,12 @@ def _list_endpoint(
                             page_attachments,
                         ),
                         entity,
-                        record,
+                        state,
                     )
-                    for record in page.records
+                    for record, state in zip(
+                        page.records,
+                        records.state_values(entity.name, page.records, context),
+                    )
                 ],
                 "next_cursor": page.next_cursor,
             }
@@ -2767,9 +2770,12 @@ def _query_endpoint(
                         page_attachments,
                     ),
                     entity,
-                    record,
+                    state,
                 )
-                for record in page.records
+                for record, state in zip(
+                    page.records,
+                    records.state_values(entity.name, page.records, context),
+                )
             ],
             "next_cursor": page.next_cursor,
         }
@@ -3263,9 +3269,12 @@ def _wire_record_with_state(
         records.reference_displays(entity.name, (values,), context),
         _attachment_projections(records, entity, (values,)),
     )
+    # The verdicts read the record with the rows its rules walk to, laid
+    # as this reader reads them; the record sent is the record as read.
+    (state,) = records.state_values(entity.name, (values,), context)
     appearance = _record_appearance(
         entity.metadata.get("appearance") or (),
-        values,
+        state,
     )
     writable_fields = _record_writable_fields(
         records,
@@ -3273,6 +3282,7 @@ def _wire_record_with_state(
         values,
         context,
         appearance,
+        state=state,
     )
     if writable_fields:
         projected.setdefault("_tide", {})["writable_fields"] = list(
@@ -3281,12 +3291,12 @@ def _wire_record_with_state(
     action_states = _record_action_states(
         records,
         entity,
-        values,
+        state,
         context,
     )
     if action_states:
         projected.setdefault("_tide", {})["actions"] = action_states
-    _apply_appearance(projected, entity, values, appearance)
+    _apply_appearance(projected, entity, state, appearance)
     if notices:
         # Absent when there is nothing to say, like every other sidecar key:
         # a read pays no bytes and an old client meets no new shape.
@@ -3340,8 +3350,15 @@ def _record_writable_fields(
     values: Mapping[str, Any],
     context: RequestContext,
     appearance: RecordAppearance | None = None,
+    *,
+    state: Mapping[str, Any] | None = None,
 ) -> tuple[str, ...]:
-    """Return advisory field state after server-side workflow evaluation."""
+    """Return advisory field state after server-side workflow evaluation.
+
+    ``state`` is the record with the rows its locks walk to, which a lock
+    is judged by; ``values`` is the record as read, which the row policies
+    are.
+    """
 
     if not _operation_allowed(records, entity, "update", context):
         return ()
@@ -3362,7 +3379,9 @@ def _record_writable_fields(
             or not records.security.can_write_field(entity.name, name, context)
         ):
             continue
-        if _field_is_immutable(field, values, appearance):
+        if _field_is_immutable(
+            field, values if state is None else state, appearance
+        ):
             continue
         result.append(name)
     return tuple(result)
