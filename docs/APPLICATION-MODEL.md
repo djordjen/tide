@@ -560,10 +560,10 @@ that withheld the thing.
 
 Rules are evaluated server-side, per record, and travel as
 `_tide.appearance` — absent when nothing matched, so an application that
-declares no rules pays nothing. A condition that cannot be evaluated applies
-nothing, which is the opposite of `immutable_when`: withholding an edit is
-caution, while painting a record a colour that means something it is not is a
-lie about the data.
+declares no rules pays nothing. A condition that cannot be evaluated paints
+and hides nothing, but an `enabled: false` rule still locks, exactly as
+`immutable_when` does: withholding an edit is caution, while painting a record
+a colour that means something it is not is a lie about the data.
 
 ## Documents
 

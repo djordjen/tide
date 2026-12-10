@@ -103,10 +103,12 @@ def record_appearance(
     A rule naming ``fields`` speaks for those fields; one naming none speaks
     for the record as a whole, which is the grid row and the record heading.
 
-    A condition that cannot be evaluated applies nothing -- the opposite of
-    ``field_is_immutable``, and both fail safe for what they are. Withholding
-    an edit is caution; painting a record a colour that means something it is
-    not is a lie about the data.
+    A condition that cannot be evaluated paints and hides nothing, but its
+    lock still holds -- each fails safe for what it is. Painting a record a
+    colour that means something it is not is a lie about the data;
+    withholding an edit is caution, the way ``field_is_immutable`` withholds
+    one, and a lock that lapsed whenever its condition failed would let
+    through the very write it exists to stop.
     """
 
     record: str | None = None
@@ -119,14 +121,19 @@ def record_appearance(
         condition = rule.get("when")
         if not condition:
             continue
+        targets = tuple(str(name) for name in rule.get("fields") or ())
         try:
             matched = bool(evaluate_expression(str(condition), guarded))
         except EVALUATION_ERRORS:
+            if rule.get("enabled") is False:
+                if targets:
+                    locked.update(targets)
+                else:
+                    locks_record = True
             continue
         if not matched:
             continue
         emphasis = str(rule.get("emphasis") or "")
-        targets = tuple(str(name) for name in rule.get("fields") or ())
         if not targets:
             if emphasis and record is None:
                 record = emphasis

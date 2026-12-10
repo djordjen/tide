@@ -59,6 +59,14 @@ MODEL = (
     "    unrestricted: true\n"
     "    execute: handlers.run\n"
     '    enabled_when: "100 / factor > 1"\n'
+    "appearance:\n"
+    "- name: guard\n"
+    '  when: "100 / factor > 1"\n'
+    "  enabled: false\n"
+    "  fields: [factor]\n"
+    "- name: alarm\n"
+    '  when: "100 / factor > 1"\n'
+    "  emphasis: danger\n"
 )
 
 HANDLERS = "def run(record, context, payload):\n    return record\n"
@@ -165,3 +173,50 @@ def test_an_action_condition_that_answers_no_disables_it_plainly(
         actions.execute("demo.Gauge", "calibrate", 2, {}, context)
 
     assert "could not be evaluated" not in str(caught.value)
+
+
+def test_an_appearance_lock_that_cannot_be_evaluated_refuses_the_edit(
+    tmp_path: Path,
+) -> None:
+    """A lock fails closed, like `immutable_when` beside it.
+
+    An appearance rule that cannot answer used to apply nothing at all --
+    right for an emphasis, which would otherwise paint a record a colour
+    that means something it is not, and wrong for `enabled: false`, whose
+    failure let the very edit it exists to withhold through.
+    """
+
+    records, _, context = _services(tmp_path)
+
+    session = records.begin_edit("demo.Gauge", 1, context)
+    session.set("factor", 5)
+
+    with pytest.raises(ImmutableFieldError, match="factor"):
+        records.commit(session, context)
+
+
+def test_an_appearance_lock_that_answers_no_lets_the_edit_through(
+    tmp_path: Path,
+) -> None:
+    records, _, context = _services(tmp_path)
+
+    session = records.begin_edit("demo.Gauge", 2, context)
+    session.set("factor", 300)
+    records.commit(session, context)
+
+    assert records.begin_edit("demo.Gauge", 2, context).original["factor"] == 300
+
+
+def test_an_emphasis_that_cannot_be_evaluated_still_paints_nothing(
+    tmp_path: Path,
+) -> None:
+    from tide.appearance import record_appearance
+
+    records, _, context = _services(tmp_path)
+    rules = records.model.entity("demo.Gauge").metadata["appearance"]
+
+    verdict = record_appearance(rules, records.get("demo.Gauge", 1, context))
+
+    assert verdict.record is None
+    assert not verdict.fields
+    assert verdict.locked == frozenset({"factor"})
