@@ -42,7 +42,9 @@ from tide.compiler.normalized import (
     field_is_writable,
     line_field_is_editable,
 )
+from tide.compiler.expressions import expression_paths
 from tide.data import QuerySpec
+from tide.walks import state_expressions
 from tide.presentation import (
     preview_computed_fields,
     action_label,
@@ -453,12 +455,28 @@ class RecordEditScreen(Screen[Any]):
         self.session = session
         self.select_after_save = select_after_save
         self.entity = model.entity(session.entity)
+        self._projected: Mapping[str, Any] | None = None
+        self._judgements: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+        self._virtual_fields = tuple(
+            name
+            for name, field in self.entity.fields.items()
+            if _is_virtual_calculated(field)
+        )
+        self._conditions_read_virtuals = bool(
+            set(self._virtual_fields)
+            & {
+                path[0]
+                for expression in state_expressions(self.entity)
+                if expression
+                for path in expression_paths(str(expression))
+            }
+        )
         # One resolution of the entity's appearance rules for this record: the
         # locks it declares reach `_field_is_editable` through the same helper
         # `immutable_when` does, and the fields it hides never compose.
         self.appearance = record_appearance(
             self.entity.metadata.get("appearance") or (),
-            session.original,
+            self._judged(session.original),
         )
         self.layout_sections = form_layout_sections(view, self.entity)
         self.scalar_fields = tuple(
@@ -495,7 +513,6 @@ class RecordEditScreen(Screen[Any]):
         self._editors: dict[str, Editor] = {}
         self._pending_conflict: RecordConflict | None = None
         self._pending_conflict_draft: dict[str, Any] | None = None
-        self._projected: Mapping[str, Any] | None = None
         self._calculated = self._calculated_values()
         for pane in self.collections.values():
             pane.calculated = self._calculated_line_values(pane)
@@ -1239,8 +1256,11 @@ class RecordEditScreen(Screen[Any]):
             )
 
         rows = []
-        for offset, record in enumerate(page.records):
-            appearance = record_appearance(rules, record)
+        states = self.records.state_values(
+            pane.entity.name, page.records, self.context
+        )
+        for offset, (record, state) in enumerate(zip(page.records, states)):
+            appearance = record_appearance(rules, state)
             cells = []
             for field_name in pane.columns:
                 field = pane.entity.field(field_name)
@@ -1526,7 +1546,39 @@ class RecordEditScreen(Screen[Any]):
             self.context,
         ):
             return False
-        return not _field_is_immutable(field, original, self.appearance)
+        return not _field_is_immutable(
+            field,
+            self._judged(original) if entity is self.entity else original,
+            self.appearance,
+        )
+
+    def _judged(self, values: Mapping[str, Any]) -> Mapping[str, Any]:
+        """``values`` as this record's conditions read them, worked out once.
+
+        A session holds what is stored. The locks, the appearance and the
+        actions read what a read shows -- the virtual calculated fields --
+        and the rows they walk to, read as this principal reads them:
+        what REST judges the record by, so the form offers what the
+        browser offers.
+        """
+
+        for held, judged in self._judgements:
+            if held is values:
+                return judged
+        judged = self._condition_values(values)
+        self._judgements.append((values, judged))
+        return judged
+
+    def _condition_values(self, values: Mapping[str, Any]) -> Mapping[str, Any]:
+        base = dict(values)
+        if self._conditions_read_virtuals and not self.session.is_new:
+            projected = self._projected_record()
+            for name in self._virtual_fields:
+                base.setdefault(name, projected.get(name))
+        (judged,) = self.records.state_values(
+            self.entity.name, (base,), self.context
+        )
+        return judged
 
     def _calculated_values(self) -> dict[str, Any]:
         """Return the virtual calculated values this form shows.
@@ -1699,6 +1751,7 @@ class RecordEditScreen(Screen[Any]):
         save_buttons = list(self.query("#save-form"))
         if save_buttons:
             save_buttons[0].disabled = not editable
+        draft: Mapping[str, Any] | None = None
         for action_name, action in self.entity.actions.items():
             action_buttons = list(
                 self.query(f"#{_record_action_button_id(action_name)}")
@@ -1709,7 +1762,9 @@ class RecordEditScreen(Screen[Any]):
                 action,
                 self.context,
             )
-            state = _action_state(action, self._action_values())
+            if draft is None:
+                draft = self._condition_values(self._action_values())
+            state = _action_state(action, draft)
             action_buttons[0].disabled = not (can_execute and state.enabled)
             action_buttons[0].display = state.visible
         pane = self._active_pane

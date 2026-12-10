@@ -387,8 +387,12 @@ report's expressions: the rows are read once for the page, and a value
 withheld from the reader is withheld at the end of the walk too, so a
 condition reading it cannot be evaluated for them. A lock then holds, an
 action is not offered, an emphasis paints nothing, and a report refuses, as
-it refuses a protected field. The terminal's form and list still judge a
-record in hand without its walks; they are next.
+it refuses a protected field. The terminal judges a record the same way,
+in-process and connected to a server alike: its list and related lists
+paint, and its form offers fields and actions, by the record with the rows
+its rules walk to and the calculated fields a read works out -- connected,
+the walked rows are read from the server as the person signed in, one query
+per hop for the page.
 
 **A missing value** answers as it does [everywhere](#missing-values):
 `iif(amount >= 1000, 'large', 'small')` over a row with no amount is

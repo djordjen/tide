@@ -49,7 +49,13 @@ from tide.calculated import (
     Walk,
     calculate,
     calculated_fields,
+)
+from tide.walks import (
     expression_walks,
+    held_copy,
+    rows_reached,
+    state_expressions,
+    unfollowed,
 )
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
 from tide.display import display_fields, record_display
@@ -2300,31 +2306,7 @@ class RecordsService:
     def _held(
         self, entity: NormalizedEntity, row: Mapping[str, Any]
     ) -> dict[str, Any]:
-        """A copy of ``row`` and of every owned row in it, each naming its owner.
-
-        The copy a rule reads: a walk lays the rows it reaches on it, and
-        each owned row's reference holds the copy of the row that owns it
-        -- the owner as it stands in hand, unsaved changes included.
-        """
-
-        held = dict(row)
-        for name, field in entity.fields.items():
-            if not (collection_is_owned(field) and field.target_entity):
-                continue
-            items = held.get(name)
-            if not (
-                isinstance(items, list)
-                and all(isinstance(item, Mapping) for item in items)
-            ):
-                continue
-            target = self.model.entity(field.target_entity)
-            inverse = field.metadata.get("inverse")
-            copies = [self._held(target, item) for item in items]
-            if inverse is not None:
-                for copy in copies:
-                    copy[inverse] = held
-            held[name] = copies
-        return held
+        return held_copy(self.model.entities, entity, row)
 
     def _reference_filter_issues(
         self,
@@ -2781,8 +2763,8 @@ class RecordsService:
         for edge in sorted(walks, key=len):
             *before, (hop, target) = edge
             target_entity = self.model.entity(target)
-            nodes = _rows_reached(subjects, before)
-            holders = [node for node in nodes if _unfollowed(node.get(hop))]
+            nodes = rows_reached(subjects, before)
+            holders = [node for node in nodes if unfollowed(node.get(hop))]
             if holders and masked and not self.security.can_access_entity(
                 target_entity, "read", context
             ):
@@ -2833,7 +2815,7 @@ class RecordsService:
             if walks[edge]:
                 self._lay_walked_calculations(
                     target_entity,
-                    _rows_reached(nodes, [(hop, target)]),
+                    rows_reached(nodes, [(hop, target)]),
                     walks[edge],
                     context,
                     masked=masked,
@@ -3011,7 +2993,7 @@ class RecordsService:
         walks = self._state_walk_cache.get(entity.name)
         if walks is None:
             walks = expression_walks(
-                entity, self.model.entities, _state_expressions(entity)
+                entity, self.model.entities, state_expressions(entity)
             )
             self._state_walk_cache[entity.name] = walks
         return self._walked(entity, records, walks, context)
@@ -3854,48 +3836,6 @@ def _rule_expressions(entity: NormalizedEntity) -> list[Any]:
             for part in ("visible_when", "enabled_when")
         ),
     ]
-
-
-def _state_expressions(entity: NormalizedEntity) -> list[Any]:
-    """Every condition a record's state on the wire is judged by."""
-
-    return [
-        *(field.metadata.get("immutable_when") for field in entity.fields.values()),
-        *(rule.get("when") for rule in entity.metadata.get("appearance") or ()),
-        *(
-            action.get(part)
-            for action in entity.actions.values()
-            for part in ("visible_when", "enabled_when")
-        ),
-    ]
-
-
-def _rows_reached(
-    subjects: Sequence[Mapping[str, Any]], hops: Sequence[tuple[str, str]]
-) -> list[dict[str, Any]]:
-    """The rows ``hops`` reach from ``subjects``, through laid rows and owned lists."""
-
-    nodes: list[Any] = list(subjects)
-    for hop, _target in hops:
-        reached: list[Any] = []
-        for node in nodes:
-            value = node.get(hop) if isinstance(node, dict) else None
-            if isinstance(value, list):
-                reached.extend(value)
-            elif value is not None:
-                reached.append(value)
-        nodes = reached
-    return [node for node in nodes if isinstance(node, dict)]
-
-
-def _unfollowed(value: Any) -> bool:
-    """Whether a reference holds an identity still to be followed."""
-
-    return (
-        value is not None
-        and value is not PROTECTED
-        and not isinstance(value, (Mapping, list, tuple))
-    )
 
 
 def _value_is_captioned(value: Any, metadata: Mapping[str, Any]) -> bool:

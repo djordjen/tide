@@ -519,10 +519,13 @@ class TideApp(App[None]):
             self._marked.add(key)
             glyph = "●"
         rules = self.entity.metadata.get("appearance") or ()
+        (state,) = self.records.state_values(
+            self.entity.name, (record,), self.context
+        )
         self.query_one("#records", DataTable).update_cell(
             key,
             "_tide_mark",
-            emphasized(glyph, record_appearance(rules, record).record),
+            emphasized(glyph, record_appearance(rules, state).record),
         )
         self._update_mass_update_controls()
 
@@ -1261,13 +1264,16 @@ class TideApp(App[None]):
         # The entity's own appearance rules, evaluated here for the same
         # reason the browser's are evaluated on the server: one implementation
         # decides, and two surfaces cannot disagree about which rows matter.
+        # They read each row with the rows they walk to, read once for
+        # the page as this principal reads them.
         rules = entity.metadata.get("appearance") or ()
+        states = self.records.state_values(entity.name, page.records, self.context)
         rendered_rows = tuple(
             (
                 str(record[primary_key]),
-                self._row_cells(entity, columns, record, rules),
+                self._row_cells(entity, columns, record, rules, state),
             )
-            for record in page.records
+            for record, state in zip(page.records, states)
         )
         return page, rendered_rows
 
@@ -1277,8 +1283,9 @@ class TideApp(App[None]):
         columns: tuple[str, ...],
         record: Mapping[str, Any],
         rules: Any,
+        state: Mapping[str, Any],
     ) -> tuple[Any, ...]:
-        appearance = record_appearance(rules, record)
+        appearance = record_appearance(rules, state)
         # The mark gutter is part of the row, so the record's verdict tints
         # it like any other cell -- a muted row with one bright gap reads
         # as a rendering bug.

@@ -35,6 +35,13 @@ from tide.services import (
 )
 from tide.services.records import validate_mass_update_request
 from tide.sessions import RecordSession
+from tide.walks import (
+    expression_walks,
+    held_copy,
+    rows_reached,
+    state_expressions,
+    unfollowed,
+)
 
 
 class RemoteSecurityView:
@@ -111,6 +118,10 @@ class RemoteSecurityView:
         _context: RequestContext,
     ) -> bool:
         return False
+
+
+_WALK_BATCH = 100
+"""Identities asked for in one query when a rule walks a reference."""
 
 
 class RemoteRecordsService:
@@ -204,6 +215,107 @@ class RemoteRecordsService:
             remote.references,
             summaries=remote.summaries,
         )
+
+    def state_values(
+        self,
+        entity_name: str,
+        records: Sequence[Mapping[str, Any]],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        """``RecordsService.state_values``, the rows read from the server.
+
+        One query per hop for the whole batch, as this principal reads:
+        the server withholds what it withholds -- a field arrives
+        withheld, a row it may not read does not arrive -- and an entity
+        this principal may not list is withheld whole, which a condition
+        cannot evaluate. The rows come projected, calculated fields and
+        all, so nothing is worked out here.
+        """
+
+        entity = self.model.entity(entity_name)
+        return self.walked_values(
+            entity_name, records, state_expressions(entity), context
+        )
+
+    def walked_values(
+        self,
+        entity_name: str,
+        records: Sequence[Mapping[str, Any]],
+        expressions: Sequence[object],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
+        entity = self.model.entity(entity_name)
+        walks = expression_walks(entity, self.model.entities, expressions)
+        if not walks:
+            return [dict(record) for record in records]
+        copies = [
+            held_copy(self.model.entities, entity, record) for record in records
+        ]
+        loaded: dict[tuple[str, Any], dict[str, Any] | None] = {}
+        withheld: set[str] = set()
+        for edge in sorted(walks, key=len):
+            *before, (hop, target) = edge
+            holders = [
+                node
+                for node in rows_reached(copies, before)
+                if unfollowed(node.get(hop))
+            ]
+            missing = list(
+                {
+                    node[hop]
+                    for node in holders
+                    if (target, node[hop]) not in loaded
+                }
+            )
+            if missing and target not in withheld:
+                found = self._walked_rows(target, missing, context)
+                if found is None:
+                    withheld.add(target)
+                else:
+                    for identity in missing:
+                        loaded[(target, identity)] = found.get(identity)
+            for node in holders:
+                if target in withheld:
+                    node[hop] = PROTECTED
+                    continue
+                reached = loaded[(target, node[hop])]
+                node[hop] = None if reached is None else dict(reached)
+        return copies
+
+    def _walked_rows(
+        self,
+        entity_name: str,
+        identities: Sequence[Any],
+        context: RequestContext,
+    ) -> dict[Any, dict[str, Any]] | None:
+        """The rows of ``identities`` this principal may read, or None if none.
+
+        None means the entity itself is closed to this principal --
+        nothing about its rows may be read -- not that the rows are absent.
+        """
+
+        entity = self.model.entity(entity_name)
+        if not self.security.can_access_entity(entity, "list", context):
+            return None
+        key = _primary_key(entity).name
+        found: dict[Any, dict[str, Any]] = {}
+        for start in range(0, len(identities), _WALK_BATCH):
+            batch = tuple(identities[start : start + _WALK_BATCH])
+            try:
+                page = self.client.query_records(
+                    entity_name,
+                    QuerySpec(
+                        filters=(FilterCondition(key, "in", batch),),
+                        limit=len(batch),
+                    ),
+                )
+            except TideApiClientError as error:
+                if error.status_code in {401, 403}:
+                    return None
+                raise
+            for row in page.records:
+                found[row[key]] = row
+        return found
 
     def lookup_records(
         self,
