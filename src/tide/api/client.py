@@ -1091,6 +1091,10 @@ def _decode_record(
         if not isinstance(metadata, Mapping) or set(metadata) - {
             "protected_fields",
             "writable_fields",
+            # On a line: the fields its own locks hold there. The
+            # terminal judges them itself; named so a line carrying them
+            # stays decodable.
+            "locked_fields",
             "actions",
             "references",
             # Presentation rather than protection, and read by renderers
@@ -1106,12 +1110,19 @@ def _decode_record(
             raise TideApiContractError(f"{entity.name} protection metadata is invalid")
         raw_protected = metadata.get("protected_fields") or []
         raw_writable = metadata.get("writable_fields") or []
+        raw_locked = metadata.get("locked_fields") or []
         raw_actions = metadata.get("actions") or {}
-        if not isinstance(raw_protected, list) or not isinstance(
-            raw_writable,
-            list,
-        ) or not isinstance(raw_actions, Mapping):
+        if (
+            not isinstance(raw_protected, list)
+            or not isinstance(raw_writable, list)
+            or not isinstance(raw_locked, list)
+            or not isinstance(raw_actions, Mapping)
+        ):
             raise TideApiContractError(f"{entity.name} protection metadata is invalid")
+        if not {str(name) for name in raw_locked} <= set(entity.fields):
+            raise TideApiContractError(
+                f"{entity.name} locked metadata contains an unknown field"
+            )
         if references is not None:
             references.update(
                 _decode_reference_displays(entity, metadata.get("references"), raw)

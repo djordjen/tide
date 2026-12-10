@@ -636,6 +636,8 @@ export interface TideValidationIssue {
 export interface TideProtectionMetadata {
   protected_fields?: string[]
   writable_fields?: string[]
+  /** On a line of an owned collection: the fields its own locks hold on this line. */
+  locked_fields?: string[]
   actions?: Record<string, TideRecordActionState>
   /** How each reference on this record names its target, resolved server-side. */
   references?: Record<string, string>

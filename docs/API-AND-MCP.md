@@ -1002,7 +1002,8 @@ the parent and nested fields, normalizes references and decimals, validates,
 handles orphan deletion, recalculates stored values, and commits once.
 
 Record responses can include server-evaluated `writable_fields` presentation
-hints. They contain no permission or workflow expression and are not an
+hints, and each line of an owned collection may carry `locked_fields` -- the
+fields its own `immutable_when` holds on that line. They contain no permission or workflow expression and are not an
 authorization grant: mutation routes continue to reauthorize row and field
 access, normalize values, enforce validation and workflow rules, and apply
 optimistic concurrency. Validation failures may add safe `issues` containing a

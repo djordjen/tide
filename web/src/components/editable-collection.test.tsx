@@ -69,6 +69,22 @@ describe("a collection widget that knows no application", () => {
       screen.getByRole("heading", { name: "Stop · row 1 of 2" }),
     ).toBeDefined()
   })
+
+  it("closes a field the selected row's own lock holds, on that row only", () => {
+    // The server names a stored line's locked fields beside it; the editor
+    // shows that row's value as read-only and leaves every other row open.
+    renderCollection([
+      { id: 1, position: "1", _tide: { locked_fields: ["position"] } },
+    ])
+    expect(
+      screen.getByRole("heading", { name: "Stop · row 1 of 1" }),
+    ).toBeDefined()
+    expect(screen.queryByLabelText("Position")).toBeNull()
+    cleanup()
+
+    renderCollection([{ id: 2, position: "2" }])
+    expect(screen.getByLabelText("Position")).toBeDefined()
+  })
 })
 
 function renderCollection(rows: Array<Record<string, unknown>>) {

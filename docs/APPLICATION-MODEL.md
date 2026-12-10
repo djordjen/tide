@@ -358,6 +358,23 @@ The compiler validates these expressions and every adapter consumes the same
 normalized model. `RecordsService` enforces the rule again on commit, so a TUI,
 later renderer, REST endpoint, or MCP tool cannot bypass a disabled editor.
 
+A field of an owned row -- an invoice line -- may declare `immutable_when` too,
+and it holds that field **on that line only**:
+
+```yaml
+unit_price:
+  type: decimal
+  immutable_when: "product.code == 'LIC'"
+```
+
+Each stored line is judged as stored, its owner as stored and the rows its lock
+walks to read as for any lock; the commit refuses a change to a locked field of
+that line, REST names a line's locked fields beside it as `_tide.locked_fields`,
+and the browser's and the terminal's line editors close the field on that row
+while the other rows stay open. A line not saved yet has nothing stored to keep
+and is not held to its fields' locks: what closes a collection to new lines,
+as a posted invoice's are, is the owner's own lock on the collection.
+
 A reference may copy secured target values into writable draft fields when a
 record is selected:
 

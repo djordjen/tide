@@ -140,6 +140,7 @@ from tide.observability import (
 from tide.presentation import (
     action_state,
     field_is_immutable,
+    line_locks,
     record_appearance,
     RecordAppearance,
 )
@@ -3297,6 +3298,7 @@ def _wire_record_with_state(
     if action_states:
         projected.setdefault("_tide", {})["actions"] = action_states
     _apply_appearance(projected, entity, state, appearance)
+    _apply_line_locks(projected, records.model, entity, state)
     if notices:
         # Absent when there is nothing to say, like every other sidecar key:
         # a read pays no bytes and an old client meets no new shape.
@@ -3310,6 +3312,27 @@ def _wire_record_with_state(
             for issue in notices
         ]
     return projected
+
+
+def _apply_line_locks(
+    projected: dict[str, Any],
+    model: ApplicationModel,
+    entity: NormalizedEntity,
+    state: Mapping[str, Any],
+) -> None:
+    """Name, beside each stored line, the fields its own locks hold.
+
+    Absent on a line locking nothing, like every other sidecar key. The
+    editor closes these on that row; the commit refuses the same.
+    """
+
+    for collection, by_line in line_locks(model.entities, entity, state).items():
+        target = model.entity(str(entity.fields[collection].target_entity))
+        key = target.primary_key.name
+        for line in projected.get(collection) or ():
+            locked = by_line.get(line.get(key))
+            if locked:
+                line.setdefault("_tide", {})["locked_fields"] = list(locked)
 
 
 def _apply_appearance(

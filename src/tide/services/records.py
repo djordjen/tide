@@ -50,11 +50,12 @@ from tide.calculated import (
     calculate,
     calculated_fields,
 )
+from tide.presentation import line_locks
 from tide.walks import (
     expression_walks,
     held_copy,
     rows_reached,
-    state_expressions,
+    state_walks,
     unfollowed,
 )
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
@@ -1701,8 +1702,17 @@ class RecordsService:
                 session.identity,
                 context,
             )
-        self._enforce_changes(entity, session, context, source)
-        self._enforce_collection_changes(entity, session, context, source)
+        # The record as it was, with what its rules may read worked out:
+        # every lock, the record's own and its lines', judges this.
+        original = (
+            session.original
+            if session.is_new
+            else self.rule_values(entity.name, session.original, context)
+        )
+        self._enforce_changes(entity, session, context, source, original)
+        self._enforce_collection_changes(
+            entity, session, context, source, original
+        )
         values = deepcopy(session.values)
         input_issues = [
             *self._coerce_values(entity.name, values),
@@ -1903,18 +1913,13 @@ class RecordsService:
         session: RecordSession,
         context: RequestContext,
         source: MutationSource,
+        original: Mapping[str, Any],
     ) -> None:
         unknown = set(session.values) - set(entity.fields)
         if unknown:
             raise ValidationFailed(
                 [ValidationIssue("unknown_field", f"unknown field {name!r}", (name,)) for name in sorted(unknown)]
             )
-        # The record as it was, with what its rules may read worked out.
-        original = (
-            session.original
-            if session.is_new
-            else self.rule_values(entity.name, session.original, context)
-        )
         # One resolution of the entity's appearance rules for the whole write,
         # so a rule that disables a field is refused here rather than only
         # withheld by whichever renderer happened to ask.
@@ -1977,6 +1982,7 @@ class RecordsService:
         session: RecordSession,
         context: RequestContext,
         source: MutationSource,
+        original: Mapping[str, Any],
     ) -> None:
         """Apply the same write rules to the items inside a collection.
 
@@ -1986,12 +1992,15 @@ class RecordsService:
         renderer sends a collection back whole -- echoing a value the caller may
         not write is not an attempt to write it.
 
-        `immutable_when` is deliberately not evaluated here: a child's lock
-        would have to reach every line editor too, row by row, and none asks
-        for one. What freezes a posted invoice's lines is the owner's own lock
-        on the collection, derived from its transition's `locks_record`.
+        A line's own `immutable_when` holds its field on that line: judged
+        over the line as stored, its owner as stored, as `line_locks`
+        answers every line editor. A line not stored yet keeps nothing,
+        and is not held to it; what freezes a posted invoice's lines,
+        new ones included, is the owner's own lock on the collection,
+        derived from its transition's `locks_record`.
         """
 
+        locks = line_locks(self.model.entities, entity, original)
         for field_name, field in entity.fields.items():
             if field.metadata.get("type") != "collection" or not field.target_entity:
                 continue
@@ -2021,6 +2030,17 @@ class RecordsService:
                         # reject a value that was never going to be stored.
                         continue
                     self._enforce_field_write(target, child_field, context, source)
+                    if child_field in locks.get(field_name, {}).get(
+                        item.get(key), ()
+                    ):
+                        condition = target.fields[child_field].metadata[
+                            "immutable_when"
+                        ]
+                        raise ImmutableFieldError(
+                            child_field,
+                            f"condition {condition!r} locks it on {field_name} "
+                            f"line {item.get(key)!r}",
+                        )
 
     def _collection_membership_issues(
         self,
@@ -2995,9 +3015,7 @@ class RecordsService:
         entity = self.model.entity(entity_name)
         walks = self._state_walk_cache.get(entity.name)
         if walks is None:
-            walks = expression_walks(
-                entity, self.model.entities, state_expressions(entity)
-            )
+            walks = state_walks(entity, self.model.entities)
             self._state_walk_cache[entity.name] = walks
         return self._walked(entity, records, walks, context)
 

@@ -50,6 +50,7 @@ from tide.presentation import (
     action_label,
     action_state,
     field_is_immutable,
+    line_locks,
     record_appearance,
     browse_columns,
     browse_page_size,
@@ -456,6 +457,7 @@ class RecordEditScreen(Screen[Any]):
         self.select_after_save = select_after_save
         self.entity = model.entity(session.entity)
         self._projected: Mapping[str, Any] | None = None
+        self._locks: dict[str, dict[Any, tuple[str, ...]]] | None = None
         self._judgements: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
         self._virtual_fields = tuple(
             name
@@ -1149,6 +1151,14 @@ class RecordEditScreen(Screen[Any]):
             return
         pane.selected = index
         line = pane.lines[index]
+        # A stored line's own locks close their fields on this row only;
+        # its neighbours, and a line not saved yet, stay open.
+        locked = (
+            self._line_locks()
+            .get(pane.name, {})
+            .get(line.get(_primary_key(pane.entity)), ())
+        )
+        editable = self._pane_is_editable(pane)
         for field_name, editor in pane.editors.items():
             value = line.get(field_name)
             self._set_editor_value(
@@ -1156,7 +1166,30 @@ class RecordEditScreen(Screen[Any]):
                 editor,
                 value,
             )
+            editor.disabled = not editable or field_name in locked
         self._update_actions()
+
+    def _line_locks(self) -> dict[str, dict[Any, tuple[str, ...]]]:
+        """The fields each stored line's own locks hold, worked out once.
+
+        Judged over the record as read, with the rows the locks walk to,
+        as REST judges it -- so the terminal closes what the browser does.
+        """
+
+        if self._locks is None:
+            guarded = any(
+                line_field.metadata.get("immutable_when")
+                for pane in self.collections.values()
+                for line_field in pane.entity.fields.values()
+            )
+            if self.session.is_new or not guarded:
+                self._locks = {}
+            else:
+                (state,) = self.records.state_values(
+                    self.entity.name, (self._projected_record(),), self.context
+                )
+                self._locks = line_locks(self.model.entities, self.entity, state)
+        return self._locks
 
     def _refresh_lines(
         self,

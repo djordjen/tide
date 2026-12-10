@@ -406,7 +406,8 @@ create form. A missing list/read/write capability removes the lookup rather
 than weakening it.
 
 Record responses may include server-evaluated `writable_fields` hints so the
-browser can distinguish locked fields. These hints and the browser's early
+browser can distinguish locked fields, and a line's `locked_fields`, which the
+line editor shows read-only on that row alone. These hints and the browser's early
 validation are advisory: every mutation is authorized, normalized, and
 validated again by FastAPI and the shared services.
 

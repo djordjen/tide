@@ -83,6 +83,32 @@ def state_expressions(entity: NormalizedEntity) -> list[Any]:
     ]
 
 
+def state_walks(
+    entity: NormalizedEntity, entities: Mapping[str, NormalizedEntity]
+) -> dict[Walk, frozenset[str]]:
+    """The hops a record's state is judged through, its lines' locks included.
+
+    Its own conditions (``state_expressions``), and each owned row's
+    field locks, walked from the line -- through the collection, which
+    is in hand, to whatever the lock reads, the owner it holds
+    included.
+    """
+
+    walks = dict(expression_walks(entity, entities, state_expressions(entity)))
+    for name, field in entity.fields.items():
+        if not (collection_is_owned(field) and field.target_entity):
+            continue
+        target = entities[str(field.target_entity)]
+        hop: Walk = ((name, target.name),)
+        for walk, names in expression_walks(
+            target,
+            entities,
+            [line.metadata.get("immutable_when") for line in target.fields.values()],
+        ).items():
+            walks[hop + walk] = walks.get(hop + walk, frozenset()) | names
+    return walks
+
+
 def held_copy(
     entities: Mapping[str, NormalizedEntity],
     entity: NormalizedEntity,

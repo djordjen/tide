@@ -74,6 +74,7 @@ def test_preview_generates_typed_pydantic_record_and_page_models() -> None:
     assert set(record_metadata["properties"]) == {
         "actions",
         "appearance",
+        "locked_fields",
         "notices",
         "protected_fields",
         "references",

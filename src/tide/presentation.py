@@ -8,6 +8,7 @@ from typing import Any, Iterable, Literal, Mapping
 from tide.compiler.expressions import EVALUATION_ERRORS, evaluate_expression
 from tide.labels import humanize as _humanize
 from tide.compiler.normalized import (
+    collection_is_owned,
     ApplicationModel,
     NavigationGroup,
     NavigationItem,
@@ -388,6 +389,52 @@ def action_state(
     except EVALUATION_ERRORS:
         return ActionState(visible=False, enabled=False)
     return ActionState(visible=visible, enabled=enabled)
+
+
+def line_locks(
+    entities: Mapping[str, NormalizedEntity],
+    entity: NormalizedEntity,
+    state: Mapping[str, Any],
+) -> dict[str, dict[Any, tuple[str, ...]]]:
+    """The fields each stored line's own ``immutable_when`` locks.
+
+    By collection, then by line key, in declaration order; a line
+    locking nothing is absent. ``state`` is the record judged as its
+    locks read it -- each line holding its owner, the rows its locks
+    walk to laid -- so the commit, REST and both line editors give one
+    answer. A line not stored yet has no key and no stored value to
+    keep, and is not here: what closes a collection to new lines is
+    the owner's own lock on it.
+    """
+
+    locks: dict[str, dict[Any, tuple[str, ...]]] = {}
+    for name, field in entity.fields.items():
+        if not (collection_is_owned(field) and field.target_entity):
+            continue
+        target = entities[str(field.target_entity)]
+        guarded = [
+            line_field
+            for line_field in target.fields.values()
+            if line_field.metadata.get("immutable_when")
+        ]
+        lines = state.get(name)
+        if not guarded or not isinstance(lines, (list, tuple)):
+            continue
+        key = target.primary_key.name
+        by_line: dict[Any, tuple[str, ...]] = {}
+        for line in lines:
+            if not isinstance(line, Mapping) or line.get(key) is None:
+                continue
+            locked = tuple(
+                line_field.name
+                for line_field in guarded
+                if field_is_immutable(line_field, line)
+            )
+            if locked:
+                by_line[line[key]] = locked
+        if by_line:
+            locks[name] = by_line
+    return locks
 
 
 def field_is_immutable(

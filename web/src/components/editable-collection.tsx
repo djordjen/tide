@@ -108,6 +108,12 @@ export function EditableCollection({
 
   const selected =
     selectedIndex === null ? null : rows[selectedIndex] ?? null
+  // A stored line's own locks close their fields on that row only; the
+  // server names them beside the line, and a row not saved yet has none.
+  const lockedHere = new Set(selected?._tide?.locked_fields ?? [])
+  const rowEditableFields = new Set(
+    [...editableFields].filter((name) => !lockedHere.has(name)),
+  )
   const actions = new Set(section.actions ?? [])
 
   function updateSelected(values: Record<string, unknown>) {
@@ -340,7 +346,7 @@ export function EditableCollection({
             forms={forms}
             views={views}
             draft={selected}
-            editableFields={editable ? editableFields : new Set()}
+            editableFields={editable ? rowEditableFields : new Set()}
             errors={errors[selectedIndex ?? 0] ?? {}}
             disabled={disabled || !editable}
             idScope={section.name}

@@ -36,10 +36,11 @@ from tide.services import (
 from tide.services.records import validate_mass_update_request
 from tide.sessions import RecordSession
 from tide.walks import (
+    Walk,
     expression_walks,
     held_copy,
     rows_reached,
-    state_expressions,
+    state_walks,
     unfollowed,
 )
 
@@ -233,8 +234,8 @@ class RemoteRecordsService:
         """
 
         entity = self.model.entity(entity_name)
-        return self.walked_values(
-            entity_name, records, state_expressions(entity), context
+        return self._walked(
+            entity, records, state_walks(entity, self.model.entities), context
         )
 
     def walked_values(
@@ -245,7 +246,20 @@ class RemoteRecordsService:
         context: RequestContext,
     ) -> list[dict[str, Any]]:
         entity = self.model.entity(entity_name)
-        walks = expression_walks(entity, self.model.entities, expressions)
+        return self._walked(
+            entity,
+            records,
+            expression_walks(entity, self.model.entities, expressions),
+            context,
+        )
+
+    def _walked(
+        self,
+        entity: NormalizedEntity,
+        records: Sequence[Mapping[str, Any]],
+        walks: Mapping[Walk, frozenset[str]],
+        context: RequestContext,
+    ) -> list[dict[str, Any]]:
         if not walks:
             return [dict(record) for record in records]
         copies = [

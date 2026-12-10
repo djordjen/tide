@@ -116,6 +116,15 @@ class TideProtectionMetadata(BaseModel):
         min_length=1,
         exclude_if=lambda value: value is None,
     )
+    locked_fields: list[str] | None = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description=(
+            "On a line of an owned collection: the fields its own "
+            "immutable_when holds on this line."
+        ),
+    )
     actions: dict[str, TideRecordActionState] | None = Field(
         default=None,
         min_length=1,
