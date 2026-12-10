@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from enum import StrEnum
@@ -113,6 +113,9 @@ class MutationSource(StrEnum):
 
 
 Generator = Callable[[dict[str, Any], RequestContext, Repository], Any]
+# The rows a row policy's check walked to, by (entity, identity, the
+# entities being judged when it was read -- None when read as stored).
+PolicyRowCache = dict[tuple[str, Any, frozenset[str] | None], dict[str, Any]]
 
 # Selection-only by design, so the bound is generous for a hand-made
 # selection and still keeps one request's outcome report readable.
@@ -1293,7 +1296,7 @@ class RecordsService:
                 criteria=criteria,
             ),
         )
-        policy_cache: dict[tuple[str, Any], dict[str, Any]] = {}
+        policy_cache: PolicyRowCache = {}
         authorized: list[dict[str, Any]] = []
         for record in records:
             if not self.security.row_allowed(
@@ -3390,7 +3393,7 @@ class RecordsService:
         operation: str,
         context: RequestContext,
         *,
-        cache: dict[tuple[str, Any], dict[str, Any]] | None = None,
+        cache: PolicyRowCache | None = None,
     ) -> dict[str, Any]:
         entity = self.model.entity(entity_name)
         paths = {
@@ -3413,6 +3416,7 @@ class RecordsService:
                 path,
                 relationship_cache,
                 context,
+                frozenset({entity_name}),
             )
         return values
 
@@ -3421,9 +3425,22 @@ class RecordsService:
         entity: NormalizedEntity,
         values: dict[str, Any],
         path: tuple[str, ...],
-        cache: dict[tuple[str, Any], dict[str, Any]],
+        cache: PolicyRowCache,
         context: RequestContext,
+        stack: frozenset[str],
     ) -> None:
+        """Lay the row ``path`` walks to on ``values``, as the statement read it.
+
+        The statement holds a row a walk reaches to its own entity's read
+        criteria, unless that entity's criteria are already being answered
+        -- ``stack`` -- when it reads the row as stored: a rule that reaches
+        a row of the kind it is judging does not judge it again. A row its
+        criteria refuse, or one that is not there, reads as a row with
+        nothing in it, as the statement's join reads it. This check must
+        read every row the way the statement did, or it refuses a row the
+        statement rightly returned.
+        """
+
         field = entity.fields.get(path[0])
         if field is None or len(path) == 1 or field.target_entity is None:
             return
@@ -3451,6 +3468,7 @@ class RecordsService:
                     remainder,
                     cache,
                     context,
+                    stack,
                 )
                 expanded.append(related)
             values[field.name] = expanded
@@ -3458,38 +3476,62 @@ class RecordsService:
 
         if field.metadata["type"] != "reference":
             return
+        judged = target.name not in stack
         if isinstance(value, Mapping):
             related = deepcopy(dict(value))
-            if not self.security.row_allowed(target.name, "read", related, context):
-                raise AuthorizationError("related record failed its row-policy recheck")
+            if judged and not self.security.row_allowed(
+                target.name, "read", related, context
+            ):
+                related = {}
         else:
-            key = (target.name, value)
+            key = (target.name, value, stack if judged else None)
             if key not in cache:
-                try:
-                    cache[key] = self.repository.get(
-                        target.name,
-                        value,
-                        row_criteria=self.security.row_criteria(target.name, "read"),
-                        criteria_parameters=self.security.policy_parameters(context),
-                        relationships=self._relationship_plan(
-                            target.name,
-                            context,
-                            operations=("read",),
-                        ),
-                    )
-                except RowPolicyMismatch as error:
-                    raise AuthorizationError(
-                        "related record failed its row-policy recheck"
-                    ) from error
+                cache[key] = self._walked_policy_row(
+                    target.name, value, context, stack if judged else None
+                )
             related = deepcopy(cache[key])
-        self._expand_policy_path(
-            target,
-            related,
-            remainder,
-            cache,
-            context,
-        )
+        if related:
+            self._expand_policy_path(
+                target,
+                related,
+                remainder,
+                cache,
+                context,
+                stack | {target.name} if judged else stack,
+            )
         values[field.name] = related
+
+    def _walked_policy_row(
+        self,
+        entity_name: str,
+        identity: Any,
+        context: RequestContext,
+        stack: frozenset[str] | None,
+    ) -> dict[str, Any]:
+        """The row a policy walk reaches: judged inside ``stack``, or as stored.
+
+        ``None`` means the row's own kind is already being judged, and it
+        is read as stored. Judged, its criteria start inside the ones
+        being answered, as they did in the statement.
+        """
+
+        try:
+            if stack is None:
+                return self.repository.get(entity_name, identity)
+            return self.repository.get(
+                entity_name,
+                identity,
+                row_criteria=self.security.row_criteria(entity_name, "read"),
+                criteria_parameters=self.security.policy_parameters(context),
+                relationships=replace(
+                    self._relationship_plan(
+                        entity_name, context, operations=("read",)
+                    ),
+                    policy_stack=stack,
+                ),
+            )
+        except (RowPolicyMismatch, NotFoundError):
+            return {}
 
 
 @dataclass(frozen=True, slots=True)

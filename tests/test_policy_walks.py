@@ -404,3 +404,80 @@ def test_a_reference_display_holds_the_invoice_to_the_customer_it_walks_to(
 
     assert displays.display("sales.Invoice", 1) == "INV-2026-0001"
     assert displays.display("sales.Invoice", 2) is None
+
+
+# --- a reference to a row the reader may not see -----------------------------
+
+
+def _retire_mora(repository: Repository) -> None:
+    if isinstance(repository, InMemoryRepository):
+        repository._records["crm.Customer"][2]["active"] = False
+        return
+    assert isinstance(repository, SQLAlchemyRepository)
+    table = repository.table("crm.Customer")
+    with repository.engine.begin() as connection:
+        connection.execute(
+            update(table).where(table.c["id"] == 2).values({table.c["active"]: False})
+        )
+
+
+ACTIVE_CUSTOMERS = _policy("active_only", "crm.Customer", "list, read", "active == true")
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_hidden_customer_still_fills_the_reference_to_it(
+    adapter: str, tmp_path: Path
+) -> None:
+    """MORA is retired, so hidden; its invoices still name a customer.
+
+    `customer == null` reads the reference, which holds MORA's key; only
+    what is read through it is missing. The store holding plain rows read
+    the hidden row as no customer at all and let MORA's invoices through.
+    """
+
+    repository, records = runtime(
+        adapter,
+        _model(
+            tmp_path,
+            ACTIVE_CUSTOMERS,
+            _policy(
+                "mora_or_nobody",
+                "sales.Invoice",
+                "list, read",
+                "customer == null or customer.code == 'MORA'",
+            ),
+        ),
+    )
+    _retire_mora(repository)
+
+    assert _ids(page(records, "sales.Invoice")) == []
+
+
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_hidden_customer_reads_as_a_row_with_nothing_in_it(
+    adapter: str, tmp_path: Path
+) -> None:
+    """The statement reads MORA's code as missing, and so does the check after it.
+
+    The service's own check of each row read a hidden customer as a refusal
+    and failed the whole list, where the statement had read it as a row
+    with nothing in it and kept MORA's invoices.
+    """
+
+    repository, records = runtime(
+        adapter,
+        _model(
+            tmp_path,
+            ACTIVE_CUSTOMERS,
+            _policy(
+                "code_unknown_or_not_lov",
+                "sales.Invoice",
+                "list, read",
+                "customer.code == null or customer.code != 'LOV'",
+            ),
+        ),
+    )
+    _retire_mora(repository)
+
+    assert _ids(page(records, "sales.Invoice")) == [1, 2, 4, 5, 7, 8]
+    assert records.get("sales.Invoice", 2, clerk())["customer"] == 2

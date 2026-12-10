@@ -140,6 +140,12 @@ class RelationshipLoadPlan:
     criteria_parameters: Mapping[str, Any] = field(
         default_factory=lambda: NO_PARAMETERS
     )
+    # The entities whose criteria the caller is already answering when it
+    # asks for these rows -- the service reading a row a rule walks to,
+    # to check that rule again. A walk from here into one of them reads
+    # the row as stored, as the statement the rule came from did: a rule
+    # that reaches a row of the kind it is judging does not judge it again.
+    policy_stack: frozenset[str] = frozenset()
     max_depth: int = 3
     max_items: int = 1_000
 

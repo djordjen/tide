@@ -283,15 +283,18 @@ class InMemoryRepository:
         A stored row holds a reference as an identity, and an expression
         that walks ``customer.name`` needs the customer. Each walk the
         criteria make is followed hop by hop -- through a loaded collection
-        into every item -- and a target its read criteria refuse is as
-        absent as one that was never there, which is what the SQL adapter's
-        join answers. An associated collection the criteria count is laid
+        into every item -- and a target its read criteria refuse, or one
+        that is not there, reads as a row with nothing in it, which is what
+        the SQL adapter's join answers: the reference still holds its key,
+        and every field read through it is missing. The plan's
+        ``policy_stack`` says whose criteria the caller is already
+        answering. An associated collection the criteria count is laid
         on the copy, on the row itself and on any row a walk reaches, the
         way the SQL adapter's subquery counts it.
         """
 
         return self._subject(
-            entity, record, plan, plan.criteria_paths, frozenset({entity})
+            entity, record, plan, plan.criteria_paths, plan.policy_stack | {entity}
         )
 
     def _subject(
@@ -308,7 +311,7 @@ class InMemoryRepository:
         subject = deepcopy(dict(record))
         self._lay_associated(subject, edges, plan, stack=stack)
         for hops in walks:
-            self._follow(subject, hops, plan, stack=stack)
+            self._follow(subject, hops, plan, stack=stack, joined=True)
         return subject
 
     def _admits(
@@ -363,7 +366,16 @@ class InMemoryRepository:
         plan: RelationshipLoadPlan,
         *,
         stack: frozenset[str],
+        joined: bool = False,
     ) -> None:
+        """Lay on ``current`` the rows ``hops`` reach.
+
+        A row the walk cannot reach -- refused, or not there -- is
+        ``None`` for a calculated field, which then has nothing to work
+        out; criteria (``joined``) read it as SQL's join does, a row
+        with nothing in it behind a reference that still holds its key.
+        """
+
         if not hops:
             return
         (name, target), rest = hops[0], hops[1:]
@@ -373,12 +385,12 @@ class InMemoryRepository:
         if isinstance(value, (list, tuple)):
             for item in value:
                 if isinstance(item, dict):
-                    self._follow(item, rest, plan, stack=stack)
+                    self._follow(item, rest, plan, stack=stack, joined=joined)
             return
         if not isinstance(value, dict):
             stored = self._records.get(target, {}).get(value)
             if stored is None or not self._admits(target, stored, plan, stack):
-                current[name] = None
+                current[name] = {} if joined else None
                 return
             value = deepcopy(stored)
             self._lay_associated(
@@ -388,7 +400,7 @@ class InMemoryRepository:
                 stack=stack,
             )
             current[name] = value
-        self._follow(value, rest, plan, stack=stack)
+        self._follow(value, rest, plan, stack=stack, joined=joined)
 
     @scoped(writes=False)
     def distinct(

@@ -351,10 +351,21 @@ a row policy and a `lookup_filter` count an associated collection in the
 query itself, over the rows the reader may read, and are never checked
 again on a record in hand -- where a check comes after the read (a commit's
 update policy, a lookup's recheck at commit), the database is asked again
-about the row as it is stored then. Counting rows of the entity the rule
-belongs to (`count(customer.invoices)` in an invoice's filter) does not
-apply that entity's own row policies again inside the count: that is the
-guard that keeps a policy from recursing into itself.
+about the row as it is stored then.
+
+**A row policy reads a row of its own kind as stored.** A policy that
+reaches a row of the kind it is judging -- a customer's policy following
+`referred_by` to another customer, counting the customers it referred, or
+an invoice's policy looping back through its customer to an invoice --
+reads that row as stored, whether or not the reader may see it. Holding it
+to the same policy would make its visibility hang on the next row's, and
+that one's on the one after: a chain with no fixed end. Every other row a
+policy walks to is held to its own entity's read policies, and a row they
+refuse, or one that is not there, reads as a row with nothing in it: the
+reference still holds its key, so `customer == null` is false, and every
+field read through it is missing. The database answers a policy so, and
+the service's own check of each row it returns reads every row the same
+way.
 
 **A rule on an owned row may read its owner.** A line holds its invoice in
 `invoice`, so a line's validation may assert `invoice.currency != 'XXX'` and a

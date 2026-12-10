@@ -650,6 +650,7 @@ class SQLAlchemyRepository:
                 tables=self._tables,
                 relationship_criteria=_plan_relationship_criteria(relationships),
                 parameters=criteria_parameters,
+                policy_stack=_plan_policy_stack(entity, relationships),
             )
             for criteria in row_criteria
         ]
@@ -890,6 +891,7 @@ class SQLAlchemyRepository:
                 tables=self._tables,
                 relationship_criteria=_plan_relationship_criteria(relationships),
                 parameters=criteria_parameters,
+                policy_stack=_plan_policy_stack(entity, relationships),
             )
             for criteria in row_criteria
         ]
@@ -1534,6 +1536,7 @@ class SQLAlchemyRepository:
                 tables=self._tables,
                 relationship_criteria=_plan_relationship_criteria(relationships),
                 parameters=criteria_parameters,
+                policy_stack=_plan_policy_stack(entity_name, relationships),
             )
             for criteria in row_criteria
         )
@@ -2039,6 +2042,16 @@ def _cursor_null_rank(value: Any, descending: bool) -> int:
     if descending:
         return 0 if value is None else 1
     return 1 if value is None else 0
+
+
+def _plan_policy_stack(
+    entity: str, plan: RelationshipLoadPlan | None
+) -> frozenset[str] | None:
+    """Where the root's criteria start: inside the caller's, if it is answering some."""
+
+    if plan is None or not plan.policy_stack:
+        return None
+    return plan.policy_stack | {entity}
 
 
 def _plan_relationship_criteria(

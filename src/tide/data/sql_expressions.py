@@ -164,10 +164,15 @@ def translate_expression(
     tables: Mapping[str, FromClause] | None = None,
     parameters: Mapping[str, Any] | None = None,
     relationship_criteria: Mapping[str, tuple[str, ...]] | None = None,
-    _policy_stack: frozenset[str] | None = None,
+    policy_stack: frozenset[str] | None = None,
     _alias_prefix: str = "tide_rel",
 ) -> ColumnElement[bool]:
-    """A boolean expression as a predicate a WHERE clause can hold."""
+    """A boolean expression as a predicate a WHERE clause can hold.
+
+    ``policy_stack`` names the entities whose criteria are already being
+    answered: a walk into one of them reads the row as stored. It starts
+    with ``entity`` when not given.
+    """
 
     result = _translate(
         expression,
@@ -177,7 +182,7 @@ def translate_expression(
         tables=tables,
         parameters=parameters,
         relationship_criteria=relationship_criteria,
-        policy_stack=_policy_stack,
+        policy_stack=policy_stack,
         alias_prefix=_alias_prefix,
     )
     if not isinstance(result, ColumnElement):
@@ -754,7 +759,7 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
                 tables=tables,
                 parameters=self.parameters,
                 relationship_criteria=self.relationship_criteria,
-                _policy_stack=stack,
+                policy_stack=stack,
                 _alias_prefix=(
                     f"{self.alias_prefix}_{self._relationship_index}_policy"
                 ),
