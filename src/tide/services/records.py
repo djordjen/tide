@@ -16,7 +16,7 @@ from tide.compiler.expressions import (
     evaluate_expression,
     expression_paths,
 )
-from tide.appearance import record_appearance
+from tide.appearance import GuardedConditionValues, record_appearance
 from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedEntity,
@@ -46,8 +46,10 @@ from tide.data.repository import (
 from tide.calculated import (
     AssociatedRows,
     CalculatedField,
+    Walk,
     calculate,
     calculated_fields,
+    expression_walks,
 )
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
 from tide.display import display_fields, record_display
@@ -213,6 +215,8 @@ class RecordsService:
         self.relationship_max_items = relationship_max_items
         self._calculated_cache: dict[str, tuple[CalculatedField, ...]] = {}
         self._rule_calculation_cache: dict[str, frozenset[str]] = {}
+        self._rule_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
+        self._stored_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
         self._criteria_reach_cache: dict[
             tuple[tuple[str, tuple[str, ...]], ...],
             tuple[
@@ -1700,13 +1704,15 @@ class RecordsService:
         self._apply_generators(entity, values, context)
         if session.is_new:
             self._assign_generated_identity(entity, values)
-        self._compute_entity(entity.name, values)
+        self._compute_entity(entity.name, values, context)
         derived_issues = self._coerce_values(entity.name, values)
         if derived_issues:
             raise ValidationFailed(derived_issues)
         issues = [
             *self._validate_entity(
-                entity.name, self.rule_values(entity.name, values, context)
+                entity.name,
+                values,
+                rules=self.rule_values(entity.name, values, context),
             ),
             *self._reference_filter_issues(entity, session, values, context),
             *self._attachment_issues(entity, session, values, context),
@@ -2205,33 +2211,73 @@ class RecordsService:
         self,
         entity_name: str,
         values: dict[str, Any],
-        *,
-        owner: tuple[str, Mapping[str, Any]] | None = None,
+        context: RequestContext,
     ) -> None:
         """Work out the stored calculated fields of a record being saved.
 
         An owned row's are worked out first, each reading its owner through
-        its reference as the owner stands in this save -- ``owner`` is that
-        reference and the owner's values -- and the row itself keeps the
-        reference it had; the write assigns it.
+        its reference as the owner stands in this save, and the row itself
+        keeps the reference it had; the write assigns it. A field walking a
+        reference reads the row it reaches as a rule does -- loaded once
+        for every row of the save, held to its read criteria -- and the
+        reference is left an identity: the walk is laid on a copy.
         """
 
-        entity = self.model.entity(entity_name)
+        self._compute_rows(self.model.entity(entity_name), [values], context)
+
+    def _compute_rows(
+        self,
+        entity: NormalizedEntity,
+        rows: Sequence[dict[str, Any]],
+        context: RequestContext,
+        *,
+        owner: tuple[str, NormalizedEntity, Sequence[dict[str, Any]]]
+        | None = None,
+    ) -> None:
         for field_name, field in entity.fields.items():
-            if field.metadata["type"] == "collection" and field.target_entity:
-                inverse = field.metadata.get("inverse")
-                items = values.get(field_name) or []
-                for item in items:
-                    self._compute_entity(
-                        field.target_entity,
-                        item,
-                        owner=(inverse, values) if inverse else None,
-                    )
+            if field.metadata["type"] != "collection" or not field.target_entity:
+                continue
+            inverse = field.metadata.get("inverse")
+            items: list[dict[str, Any]] = []
+            owners: list[dict[str, Any]] = []
+            for row in rows:
+                for item in row.get(field_name) or []:
+                    items.append(item)
+                    owners.append(row)
+            if items:
+                self._compute_rows(
+                    self.model.entity(field.target_entity),
+                    items,
+                    context,
+                    owner=(inverse, entity, owners) if inverse else None,
+                )
         remaining = {
             name
             for name, field in entity.fields.items()
             if field.metadata.get("computed", {}).get("materialization") == "stored"
         }
+        if not remaining:
+            return
+        walks = self._stored_walks(entity)
+        subjects: Sequence[dict[str, Any]] = rows
+        if walks:
+            # Copies, so a walk never lays a row where an identity is
+            # saved; one copy of each owner, shared by its rows.
+            held: dict[int, dict[str, Any]] = {}
+            subjects = [self._held(entity, row) for row in rows]
+            if owner is not None:
+                inverse, owner_entity, owner_rows = owner
+                for subject, owner_row in zip(subjects, owner_rows):
+                    subject[inverse] = held.setdefault(
+                        id(owner_row), self._held(owner_entity, owner_row)
+                    )
+            self._lay_walks(subjects, walks, context, masked=False)
+        elif owner is not None:
+            inverse, _owner_entity, owner_rows = owner
+            subjects = [
+                {**row, inverse: owner_row}
+                for row, owner_row in zip(rows, owner_rows)
+            ]
         while remaining:
             progressed = False
             for field_name in tuple(remaining):
@@ -2239,14 +2285,45 @@ class RecordsService:
                 local_dependencies = {dependency.split(".", 1)[0] for dependency in field.dependencies}
                 if local_dependencies & remaining:
                     continue
-                values[field_name] = evaluate_expression(
-                    field.metadata["computed"]["expression"],
-                    values if owner is None else {**values, owner[0]: owner[1]},
-                )
+                for row, subject in zip(rows, subjects):
+                    value = evaluate_expression(
+                        field.metadata["computed"]["expression"], subject
+                    )
+                    row[field_name] = value
+                    subject[field_name] = value
                 remaining.remove(field_name)
                 progressed = True
             if not progressed:
-                raise RuntimeError(f"computed dependency cycle in {entity_name}")
+                raise RuntimeError(f"computed dependency cycle in {entity.name}")
+
+    def _held(
+        self, entity: NormalizedEntity, row: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """A copy of ``row`` and of every owned row in it, each naming its owner.
+
+        The copy a rule reads: a walk lays the rows it reaches on it, and
+        each owned row's reference holds the copy of the row that owns it
+        -- the owner as it stands in hand, unsaved changes included.
+        """
+
+        held = dict(row)
+        for name, field in entity.fields.items():
+            if not (collection_is_owned(field) and field.target_entity):
+                continue
+            items = held.get(name)
+            if not (
+                isinstance(items, list)
+                and all(isinstance(item, Mapping) for item in items)
+            ):
+                continue
+            target = self.model.entity(field.target_entity)
+            inverse = field.metadata.get("inverse")
+            copies = [self._held(target, item) for item in items]
+            if inverse is not None:
+                for copy in copies:
+                    copy[inverse] = held
+            held[name] = copies
+        return held
 
     def _reference_filter_issues(
         self,
@@ -2351,8 +2428,18 @@ class RecordsService:
         entity_name: str,
         values: dict[str, Any],
         *,
+        rules: Mapping[str, Any] | None = None,
         skip_fields: frozenset[str] = frozenset(),
     ) -> list[ValidationIssue]:
+        """Check each field's value, then the entity's rules, and each owned row's.
+
+        The fields are checked as they will be saved; the rules read
+        ``rules``, the values worked out for them -- calculated fields, the
+        rows they walk to, an owned row's owner -- where a reference may
+        hold the row it names, or nothing for a row its reader may not
+        see, and is no longer the value to check.
+        """
+
         entity = self.model.entity(entity_name)
         issues: list[ValidationIssue] = []
         for field_name, field in entity.fields.items():
@@ -2408,20 +2495,27 @@ class RecordsService:
                 )
             if metadata["type"] == "collection" and field.target_entity:
                 inverse = metadata.get("inverse")
-                for item in value or []:
+                held = rules.get(field_name) if rules is not None else None
+                for index, item in enumerate(value or []):
                     issues.extend(
                         self._validate_entity(
                             field.target_entity,
                             item,
+                            rules=(
+                                held[index]
+                                if isinstance(held, list) and index < len(held)
+                                else None
+                            ),
                             skip_fields=frozenset({inverse}) if inverse else frozenset(),
                         )
                     )
+        subject = values if rules is None else rules
         for rule in entity.metadata.get("validations", ()):
             when = rule.get("when")
-            if when and not evaluate_expression(when, values):
+            if when and not evaluate_expression(when, subject):
                 continue
             assertion = rule.get("assert")
-            if assertion and not evaluate_expression(assertion, values):
+            if assertion and not evaluate_expression(assertion, subject):
                 issues.append(
                     ValidationIssue(
                         rule["id"],
@@ -2632,28 +2726,68 @@ class RecordsService:
             for values in resolved:
                 values[field.name] = PROTECTED
         subjects: list[dict[str, Any]] = [dict(record) for record in records]
-        # Every prefix of every walk, shortest first, so a row is on the
-        # copy before anything is walked from it -- and is put there once
-        # however many fields pass through it.
-        edges = sorted(
-            {walk[: depth + 1] for field in readable for walk in field.walks for depth in range(len(walk))},
-            key=len,
+        # The walks every field reads through, each row put on the copy
+        # once however many fields pass through it. The rows are laid as
+        # stored: a field's own readability was settled above.
+        self._lay_walks(
+            subjects,
+            {
+                walk[: depth + 1]: frozenset()
+                for field in readable
+                for walk in field.walks
+                for depth in range(len(walk))
+            },
+            context,
+            masked=False,
         )
+        self._lay_database_answers(entity, readable, subjects, context)
+        for values, subject in zip(resolved, subjects):
+            for field in readable:
+                values[field.name] = calculate(
+                    field, subject, database_answered=True
+                )
+        return resolved
+
+    def _lay_walks(
+        self,
+        subjects: Sequence[dict[str, Any]],
+        walks: Mapping[Walk, frozenset[str]],
+        context: RequestContext,
+        *,
+        masked: bool,
+    ) -> None:
+        """Follow ``walks`` on ``subjects``, each row laid where its identity was.
+
+        Shortest walk first, so a row is on its holder before anything is
+        walked from it; an owned collection's rows are in hand and are
+        walked on from each, and a row already laid -- an owned row's
+        owner -- is walked on as it stands. Each target is read once for
+        the whole batch and held to its read criteria: a row a policy
+        hides, or a deleted one, is as absent as one never there, which
+        is what the SQL adapter's join answers. A reached row's virtual
+        calculated fields that a walk reads are worked out on it.
+
+        ``masked`` lays rows as this principal reads them -- a field it may
+        not read is withheld, and a reference into an entity it may not
+        read is withheld whole -- for a verdict a reader is shown.
+        Unmasked is a rule's reading: the model's, not the reader's.
+        """
+
+        if not walks or not subjects:
+            return
         parameters = self.security.policy_parameters(context)
         loaded: dict[tuple[str, Any], Mapping[str, Any] | None] = {}
-        for edge in edges:
+        for edge in sorted(walks, key=len):
             *before, (hop, target) = edge
-            holders: list[dict[str, Any]] = []
-            for subject in subjects:
-                node: Any = subject
-                for name, _target in before:
-                    node = node.get(name) if isinstance(node, dict) else None
-                if (
-                    isinstance(node, dict)
-                    and node.get(hop) is not None
-                    and not isinstance(node[hop], dict)
-                ):
-                    holders.append(node)
+            target_entity = self.model.entity(target)
+            nodes = _rows_reached(subjects, before)
+            holders = [node for node in nodes if _unfollowed(node.get(hop))]
+            if holders and masked and not self.security.can_access_entity(
+                target_entity, "read", context
+            ):
+                for node in holders:
+                    node[hop] = PROTECTED
+                holders = []
             missing = list(
                 {
                     node[hop]
@@ -2682,14 +2816,81 @@ class RecordsService:
                     loaded[(target, identity)] = row
             for node in holders:
                 reached = loaded[(target, node[hop])]
-                node[hop] = dict(reached) if reached is not None else None
-        self._lay_database_answers(entity, readable, subjects, context)
-        for values, subject in zip(resolved, subjects):
-            for field in readable:
-                values[field.name] = calculate(
-                    field, subject, database_answered=True
+                if reached is None:
+                    node[hop] = None
+                elif masked:
+                    node[hop] = {
+                        name: (
+                            value
+                            if self.security.can_read_field(target, name, context)
+                            else PROTECTED
+                        )
+                        for name, value in reached.items()
+                    }
+                else:
+                    node[hop] = dict(reached)
+            if walks[edge]:
+                self._lay_walked_calculations(
+                    target_entity,
+                    _rows_reached(nodes, [(hop, target)]),
+                    walks[edge],
+                    context,
+                    masked=masked,
                 )
-        return resolved
+
+    def _lay_walked_calculations(
+        self,
+        entity: NormalizedEntity,
+        rows: Sequence[dict[str, Any]],
+        names: frozenset[str],
+        context: RequestContext,
+        *,
+        masked: bool,
+    ) -> None:
+        """Work out on rows a walk reached the virtual fields it reads there.
+
+        A stored row holds no virtual field, and a row in hand holds the
+        ones its own rules read; the rest are worked out as a read works
+        them out, in declaration order, each able to read the ones before.
+        """
+
+        virtual = [
+            name
+            for name, field in entity.fields.items()
+            if name in names
+            and (field.metadata.get("computed") or {}).get("materialization")
+            == "virtual"
+        ]
+        unique = list({id(row): row for row in rows}.values())
+        pending = [row for row in unique if any(name not in row for name in virtual)]
+        if not virtual or not pending:
+            return
+        queryable = frozenset(virtual) & {
+            field.name for field in self._calculated_fields(entity)
+        }
+        if queryable:
+            answers = self._calculated_values(
+                entity, pending, context, masked=masked, only=queryable
+            )
+            for row, answered in zip(pending, answers):
+                for name, value in answered.items():
+                    row.setdefault(name, value)
+        for row in pending:
+            for name in virtual:
+                if name in row or name in queryable:
+                    continue
+                if masked and not self.security.can_read_field(
+                    entity.name, name, context
+                ):
+                    row[name] = PROTECTED
+                    continue
+                try:
+                    row[name] = evaluate_expression(
+                        entity.fields[name].metadata["computed"]["expression"],
+                        GuardedConditionValues(row) if masked else row,
+                    )
+                except EVALUATION_ERRORS:
+                    row[name] = None
 
     def _lay_database_answers(
         self,
@@ -2763,17 +2964,25 @@ class RecordsService:
         stored owner to read; this one is there either way.
         """
 
-        return self._with_rule_calculations(
-            self.model.entity(entity_name), [values], context
-        )[0]
+        entity = self.model.entity(entity_name)
+        held = self._held(entity, values)
+        self._work_rule_values(entity, [held], context)
+        return held
 
-    def _with_rule_calculations(
+    def _work_rule_values(
         self,
         entity: NormalizedEntity,
-        rows: Sequence[Mapping[str, Any]],
+        result: Sequence[dict[str, Any]],
         context: RequestContext,
-    ) -> list[dict[str, Any]]:
-        result = [dict(row) for row in rows]
+    ) -> None:
+        """Lay on held rows what their rules read, and on their owned rows.
+
+        The rows each rule walks to, first, so a calculated field built
+        on a walk reads it too; then the virtual calculated fields; then
+        the same for every owned row of the batch, in one batch per level.
+        """
+
+        self._lay_walks(result, self._rule_walks(entity), context, masked=False)
         needed = self._rule_calculations(entity)
         if needed and result:
             queryable = needed & {
@@ -2800,29 +3009,61 @@ class RecordsService:
         for name, field in entity.fields.items():
             if not (collection_is_owned(field) and field.target_entity):
                 continue
-            target = self.model.entity(field.target_entity)
-            inverse = field.metadata.get("inverse")
-            calculations = bool(self._rule_calculations(target))
-            if inverse is None and not calculations:
-                continue
-            for row in result:
-                items = row.get(name)
-                if not (
-                    isinstance(items, list)
-                    and all(isinstance(item, Mapping) for item in items)
-                ):
-                    continue
-                held = [dict(item) for item in items]
-                if inverse is not None:
-                    # Before the row's own calculations, which may read it.
-                    for item in held:
-                        item[inverse] = row
-                row[name] = (
-                    self._with_rule_calculations(target, held, context)
-                    if calculations
-                    else held
+            items = [
+                item
+                for row in result
+                if isinstance(row.get(name), list)
+                for item in row[name]
+                if isinstance(item, dict)
+            ]
+            if items:
+                self._work_rule_values(
+                    self.model.entity(field.target_entity), items, context
                 )
-        return result
+
+    def _rule_walks(self, entity: NormalizedEntity) -> dict[Walk, frozenset[str]]:
+        """The references the rules checked on a record in hand walk.
+
+        Its validations, locks, appearance rules and action conditions,
+        and the virtual calculated fields they read that are worked out
+        over the row in hand rather than queried.
+        """
+
+        cached = self._rule_walk_cache.get(entity.name)
+        if cached is None:
+            queryable = {field.name for field in self._calculated_fields(entity)}
+            cached = expression_walks(
+                entity,
+                self.model.entities,
+                [
+                    *_rule_expressions(entity),
+                    *(
+                        entity.fields[name].metadata["computed"]["expression"]
+                        for name in self._rule_calculations(entity)
+                        if name not in queryable
+                    ),
+                ],
+            )
+            self._rule_walk_cache[entity.name] = cached
+        return cached
+
+    def _stored_walks(self, entity: NormalizedEntity) -> dict[Walk, frozenset[str]]:
+        """The references the stored calculated fields walk."""
+
+        cached = self._stored_walk_cache.get(entity.name)
+        if cached is None:
+            cached = expression_walks(
+                entity,
+                self.model.entities,
+                [
+                    computed["expression"]
+                    for field in entity.fields.values()
+                    if (computed := field.metadata.get("computed"))
+                    and computed.get("materialization") == "stored"
+                ],
+            )
+            self._stored_walk_cache[entity.name] = cached
+        return cached
 
     def _rule_calculations(self, entity: NormalizedEntity) -> frozenset[str]:
         """The virtual calculated fields the entity's own rules read.
@@ -2834,16 +3075,7 @@ class RecordsService:
         cached = self._rule_calculation_cache.get(entity.name)
         if cached is not None:
             return cached
-        expressions = [
-            *(
-                rule.get(part)
-                for rule in entity.metadata.get("validations", ())
-                for part in ("when", "assert")
-            ),
-            *(field.metadata.get("immutable_when") for field in entity.fields.values()),
-            *(rule.get("when") for rule in entity.metadata.get("appearance") or ()),
-            *(action.get("enabled_when") for action in entity.actions.values()),
-        ]
+        expressions = _rule_expressions(entity)
         virtual = {
             name
             for name, field in entity.fields.items()
@@ -3543,6 +3775,53 @@ def _coerce_scalar(field_type: str, value: Any) -> tuple[Any, bool]:
         # claim is the attachment service's question, not this one's.
         return value, isinstance(value, str) and len(value) == 36
     return value, True
+
+
+def _rule_expressions(entity: NormalizedEntity) -> list[Any]:
+    """Every condition checked on a record of ``entity`` in hand."""
+
+    return [
+        *(
+            rule.get(part)
+            for rule in entity.metadata.get("validations", ())
+            for part in ("when", "assert")
+        ),
+        *(field.metadata.get("immutable_when") for field in entity.fields.values()),
+        *(rule.get("when") for rule in entity.metadata.get("appearance") or ()),
+        *(
+            action.get(part)
+            for action in entity.actions.values()
+            for part in ("visible_when", "enabled_when")
+        ),
+    ]
+
+
+def _rows_reached(
+    subjects: Sequence[Mapping[str, Any]], hops: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """The rows ``hops`` reach from ``subjects``, through laid rows and owned lists."""
+
+    nodes: list[Any] = list(subjects)
+    for hop, _target in hops:
+        reached: list[Any] = []
+        for node in nodes:
+            value = node.get(hop) if isinstance(node, dict) else None
+            if isinstance(value, list):
+                reached.extend(value)
+            elif value is not None:
+                reached.append(value)
+        nodes = reached
+    return [node for node in nodes if isinstance(node, dict)]
+
+
+def _unfollowed(value: Any) -> bool:
+    """Whether a reference holds an identity still to be followed."""
+
+    return (
+        value is not None
+        and value is not PROTECTED
+        and not isinstance(value, (Mapping, list, tuple))
+    )
 
 
 def _value_is_captioned(value: Any, metadata: Mapping[str, Any]) -> bool:

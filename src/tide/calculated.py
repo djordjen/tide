@@ -17,10 +17,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Mapping, MutableMapping
+from typing import Any, Iterable, Mapping, MutableMapping
 
-from tide.compiler.expressions import EVALUATION_ERRORS, evaluate_expression
-from tide.compiler.normalized import NormalizedEntity
+from tide.compiler.expressions import (
+    EVALUATION_ERRORS,
+    evaluate_expression,
+    expression_paths,
+)
+from tide.compiler.normalized import NormalizedEntity, collection_is_owned
 
 Walk = tuple[tuple[str, str], ...]
 """Reference hops from a row: each a reference field and the entity it targets."""
@@ -128,6 +132,55 @@ def calculated_fields(
             )
         )
     return tuple(result)
+
+
+def expression_walks(
+    entity: NormalizedEntity,
+    entities: Mapping[str, NormalizedEntity],
+    expressions: Iterable[object],
+) -> dict[Walk, frozenset[str]]:
+    """The hops ``expressions`` read through from a row of ``entity``.
+
+    Every prefix of every path, each mapped to the field names read on the
+    row it reaches -- the next hop, or the value at the end. A hop is a
+    reference, to be followed, or an owned collection, whose rows are in
+    hand and are walked on from each. An associated collection ends a walk:
+    its rows are not part of the record, and a rule counting them reads a
+    calculated field the database answers. A path that walks nothing -- a
+    field of the row itself, an owned collection's values -- adds nothing.
+    """
+
+    reads: dict[Walk, set[str]] = {}
+    for expression in expressions:
+        if not expression:
+            continue
+        for path in expression_paths(str(expression)):
+            current = entity
+            hops: list[tuple[str, str]] = []
+            for depth, part in enumerate(path):
+                if hops:
+                    reads.setdefault(tuple(hops), set()).add(part)
+                field = current.fields.get(part)
+                if depth == len(path) - 1 or field is None or not field.target_entity:
+                    break
+                if field.metadata["type"] == "collection" and not collection_is_owned(
+                    field
+                ):
+                    break
+                if field.metadata["type"] not in {"reference", "collection"}:
+                    break
+                hops.append((part, str(field.target_entity)))
+                current = entities[str(field.target_entity)]
+    return {
+        walk: frozenset(names)
+        for walk, names in reads.items()
+        if any(
+            entities[source].fields[hop].metadata["type"] == "reference"
+            for source, (hop, _target) in zip(
+                (entity.name, *(target for _hop, target in walk)), walk
+            )
+        )
+    }
 
 
 def _step(

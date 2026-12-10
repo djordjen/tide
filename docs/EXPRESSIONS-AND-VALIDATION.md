@@ -365,6 +365,23 @@ Shown on a read, the line reads the invoice as stored. A row policy on lines
 may walk it as well (`invoice.status != 'cancelled'`), answered where the
 lines are read.
 
+**A rule on a record in hand may walk a reference.** A validation may assert
+`customer.code != 'MORA'`, an `immutable_when`, an appearance rule or an
+action's condition may read `customer.active`, a line's rule may walk on
+past its invoice (`invoice.customer.code`), and an invoice's rule may walk
+through its lines (`sum(lines.product.unit_price) < 1000`). The rows each
+rule walks to are read once for the save, held to their read criteria, and
+laid on a copy of the values the rules read -- what a calculated field
+walking the same path reads, so declaring `customer_code: customer.code`
+and reading that is no longer needed. A reference changed in the edit walks
+to the row it names now. A row the saver may not read -- a policy hides it,
+or it is deleted -- is not there, and every value read through it is
+missing, as a join to it finds nothing. At commit the walk is the model's,
+not the saver's: a field of the customer the saver may not read is still
+read. A stored calculated field may walk a reference too, and stores what
+it read when its record was saved: renaming the customer later does not
+change an invoice already saved.
+
 **A missing value** answers as it does [everywhere](#missing-values):
 `iif(amount >= 1000, 'large', 'small')` over a row with no amount is
 `small` on the record, in a sort and in a filter alike.
