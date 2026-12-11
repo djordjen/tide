@@ -176,7 +176,6 @@ validations:
     when: "status == 'posted'"
     assert: "count(lines) > 0"
     message: A posted invoice must contain at least one line.
-    run: [before_commit]
 
 # Filters every list of invoices offers. A browse view adds its own after
 # these (see views/sales/invoice-browse.yaml) and may not reuse a name.

@@ -685,14 +685,12 @@ validations:
     assert: "quantity > 0"
     message: Quantity must be greater than zero.
     fields: [quantity]
-    run: [on_change, before_commit]
 
   - id: posted_invoice_has_date
     when: "status == 'posted'"
     assert: "posted_at != null"
     message: A posted invoice must have a posting date.
     fields: [status, posted_at]
-    run: [before_commit]
 
   - id: unusually_large_discount
     when: "discount != null"
@@ -722,8 +720,11 @@ on the create, update and action routes; the Web renderer offers it as
 **Save anyway**, the terminal as a confirmation dialog, and the MCP
 mutation tools as an `acknowledge_warnings` argument.
 
-Pure local rules may run on change. Database- or service-dependent checks run
-before commit or before a named action, not on every keystroke.
+Validations run in the save, whichever door it comes through -- a form, REST,
+MCP, a mass update, an action -- after the change rules and the save hook,
+and nowhere else: a form learns of them when it saves, never as the person
+types. There is no `run:` list choosing when; it was accepted and read by
+nothing, and is refused.
 
 ## Action conditions
 
@@ -743,13 +744,38 @@ it again during execution.
 ## Python escape hatch
 
 Rules that require external services, unusual algorithms, or complex queries
-remain ordinary Python:
+remain ordinary Python. A validation names a `handler` instead of an
+`assert` -- one or the other, never both (`TIDE222`):
 
 ```yaml
 validations:
   - id: customer_credit_limit
+    when: "status == 'draft'"
     handler: sales.validation.validate_customer_credit
+    message: The customer's credit limit would be exceeded.
+    fields: [customer]
 ```
+
+The application's `runtime.py` registers it, as it registers a
+[save hook](APPLICATION-MODEL.md#save-hook), and the server refuses to start
+while a declared handler is not registered:
+
+```python
+records.register_validation(
+    "sales.validation.validate_customer_credit",
+    lambda event: validation.credit_allows(event.record, event.read),
+)
+```
+
+It is handed the save hook's `SaveEvent` -- the record as it will be saved
+(a copy: a validation changes nothing), the record as stored (`None` when
+new), who is saving, and `read` for another record as stored -- and answers
+whether the rule holds. Everything else is the validation's own: `when`
+decides whether it is asked at all, `message` and `fields` say what is
+wrong, and `severity` decides whether it refuses, waits for an
+acknowledgement or rides the result as a notice. A line entity's handler is
+asked once per line, handed the line and the line as stored. An exception it
+raises fails the save.
 
 YAML criteria should not grow into a general-purpose workflow or scripting
 language.

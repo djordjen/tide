@@ -572,7 +572,8 @@ application writes (`write: action_only`) included -- but never past the
 person's own grants, a lock, a system-owned field or the key; a write it may
 not make refuses the save and says which. An exception it raises fails the
 save and nothing is stored; a rule that refuses a save belongs in
-`validations:`, where every form can say why. Asking while editing
+`validations:` -- in Python too, as a validation's `handler:` -- where every
+form can say why. Asking while editing
 (`POST /_tide/on-change`) never runs it.
 
 A line is saved inside its owner's save, so a line entity declares no hook of

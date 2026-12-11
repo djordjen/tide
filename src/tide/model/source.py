@@ -361,7 +361,6 @@ class ValidationSource(SourceModel):
     handler: str | None = None
     message: str
     fields: tuple[str, ...] = ()
-    run: tuple[str, ...] = ()
     severity: Literal["error", "warning", "info"] = "error"
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)

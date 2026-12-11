@@ -1213,14 +1213,6 @@
           "title": "Fields",
           "type": "array"
         },
-        "run": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "title": "Run",
-          "type": "array"
-        },
         "severity": {
           "default": "error",
           "enum": [

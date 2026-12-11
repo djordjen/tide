@@ -142,10 +142,17 @@ def verify_runtime_registrations(
         for entity in model.entities.values()
         if entity.metadata.get("on_save")
     }
+    validating = {
+        str(rule["handler"])
+        for entity in model.entities.values()
+        for rule in entity.metadata.get("validations", ())
+        if rule.get("handler")
+    }
     missing = sorted(
         (required - actions.registered_handlers)
         | (generated - records.registered_generators)
         | (saving - records.registered_save_hooks)
+        | (validating - records.registered_validations)
     )
     if not missing:
         return
@@ -153,6 +160,7 @@ def verify_runtime_registrations(
         (actions.registered_handlers - required)
         | (records.registered_generators - generated)
         | (records.registered_save_hooks - saving)
+        | (records.registered_validations - validating)
     )
     detail = (
         f"; registered but unreferenced: {', '.join(unused)}" if unused else ""

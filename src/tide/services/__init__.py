@@ -37,11 +37,13 @@ from tide.services.records import (
     SaveEvent,
     SaveHook,
     SortField,
+    ValidationHandler,
 )
 
 __all__ = [
     "SaveEvent",
     "SaveHook",
+    "ValidationHandler",
     "ActionOutcome",
     "ActionService",
     "ActionAuditEvent",

@@ -145,6 +145,8 @@ class SaveEvent:
 
 
 SaveHook = Callable[[SaveEvent], None]
+ValidationHandler = Callable[[SaveEvent], bool]
+"""A validation's ``handler:``: whether the rule holds for the record saved."""
 # The rows a row policy's check walked to, by (entity, identity, the
 # entities being judged when it was read -- None when read as stored).
 PolicyRowCache = dict[tuple[str, Any, frozenset[str] | None], dict[str, Any]]
@@ -274,6 +276,7 @@ class RecordsService:
         self._event_id_factory = event_id_factory or (lambda: str(uuid4()))
         self._generators: dict[str, Generator] = {}
         self._save_hooks: dict[str, SaveHook] = {}
+        self._validations: dict[str, ValidationHandler] = {}
         self.attachments = attachments
 
     def register_generator(self, reference: str, generator: Generator) -> None:
@@ -295,6 +298,17 @@ class RecordsService:
         """Return the save hooks an application runtime hook has registered."""
 
         return frozenset(self._save_hooks)
+
+    def register_validation(self, reference: str, handler: ValidationHandler) -> None:
+        """Register the function a validation's ``handler:`` names."""
+
+        self._validations[reference] = handler
+
+    @property
+    def registered_validations(self) -> frozenset[str]:
+        """Return the validation handlers an application runtime hook has registered."""
+
+        return frozenset(self._validations)
 
     def create(
         self,
@@ -2345,7 +2359,13 @@ class RecordsService:
             raise ValidationFailed(derived_issues)
         rules = self.rule_values(entity.name, values, context)
         issues = [
-            *self._validate_entity(entity.name, values, rules=rules),
+            *self._validate_entity(
+                entity.name,
+                values,
+                rules=rules,
+                context=context,
+                stored=None if session.is_new else session.original,
+            ),
             *self._reference_filter_issues(
                 entity,
                 session,
@@ -3107,6 +3127,8 @@ class RecordsService:
         entity_name: str,
         values: dict[str, Any],
         *,
+        context: RequestContext,
+        stored: Mapping[str, Any] | None,
         rules: Mapping[str, Any] | None = None,
         skip_fields: frozenset[str] = frozenset(),
     ) -> list[ValidationIssue]:
@@ -3116,7 +3138,9 @@ class RecordsService:
         ``rules``, the values worked out for them -- calculated fields, the
         rows they walk to, an owned row's owner -- where a reference may
         hold the row it names, or nothing for a row its reader may not
-        see, and is no longer the value to check.
+        see, and is no longer the value to check. A rule answered by the
+        application's Python is handed the record as saved, a copy, and
+        ``stored``: the row as stored, None for one not stored yet.
         """
 
         entity = self.model.entity(entity_name)
@@ -3175,11 +3199,23 @@ class RecordsService:
             if metadata["type"] == "collection" and field.target_entity:
                 inverse = metadata.get("inverse")
                 held = rules.get(field_name) if rules is not None else None
+                key = _primary_key(self.model.entity(field.target_entity))
+                stored_lines = {
+                    line.get(key): line
+                    for line in ((stored or {}).get(field_name) or ())
+                    if isinstance(line, Mapping) and line.get(key) is not None
+                }
                 for index, item in enumerate(value or []):
                     issues.extend(
                         self._validate_entity(
                             field.target_entity,
                             item,
+                            context=context,
+                            stored=(
+                                stored_lines.get(item.get(key))
+                                if isinstance(item, Mapping) and item.get(key) is not None
+                                else None
+                            ),
                             rules=(
                                 held[index]
                                 if isinstance(held, list) and index < len(held)
@@ -3194,7 +3230,13 @@ class RecordsService:
             if when and not evaluate_expression(when, subject):
                 continue
             assertion = rule.get("assert")
-            if assertion and not evaluate_expression(assertion, subject):
+            if assertion:
+                holds = bool(evaluate_expression(assertion, subject))
+            else:
+                holds = self._answer_validation(
+                    entity, str(rule["handler"]), values, stored, context
+                )
+            if not holds:
                 issues.append(
                     ValidationIssue(
                         rule["id"],
@@ -3204,6 +3246,29 @@ class RecordsService:
                     )
                 )
         return issues
+
+    def _answer_validation(
+        self,
+        entity: NormalizedEntity,
+        reference: str,
+        values: Mapping[str, Any],
+        stored: Mapping[str, Any] | None,
+        context: RequestContext,
+    ) -> bool:
+        handler = self._validations.get(reference)
+        if handler is None:
+            raise RuntimeError(f"no validation handler registered for {reference}")
+        return bool(
+            handler(
+                SaveEvent(
+                    entity=entity.name,
+                    record=deepcopy(dict(values)),
+                    stored=None if stored is None else deepcopy(stored),
+                    context=context,
+                    read=self._read_as_stored,
+                )
+            )
+        )
 
     def _unique_conflicts(
         self, entity: NormalizedEntity, values: dict[str, Any], identity: Any

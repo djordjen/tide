@@ -121,7 +121,6 @@ JOB = (
     "  severity: warning\n"
     "  message: Hours are unusually high.\n"
     "  fields: [hours]\n"
-    "  run: [before_commit]\n"
 )
 
 TAG = (

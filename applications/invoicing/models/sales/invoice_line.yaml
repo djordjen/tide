@@ -76,7 +76,6 @@ validations:
     severity: warning
     message: The line quantity is unusually large.
     fields: [quantity]
-    run: [before_commit]
 
 # Choosing a product fills the line from it, through every door -- the
 # forms ask as the product is chosen, a REST or MCP save works it out. The

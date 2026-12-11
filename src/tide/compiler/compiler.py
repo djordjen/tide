@@ -1782,6 +1782,14 @@ def _validate_entities(
                     document,
                     validation_path,
                 )
+            elif validation.assert_ and validation.handler:
+                _add(
+                    diagnostics,
+                    "TIDE222",
+                    "a validation is answered by assert or by handler, not both",
+                    document,
+                    validation_path,
+                )
             for field_name in validation.fields:
                 _require_field(
                     entity, field_name, document, (*validation_path, "fields"), diagnostics

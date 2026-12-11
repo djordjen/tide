@@ -59,6 +59,8 @@ The v0.1 compiler checks:
 - semantic format and presentation-preset references;
 - action handler shape, explicit action access, and shortcut conflicts;
 - static project-handler module/function resolution without importing code;
+- a validation answered by `assert` or by `handler`, never neither or both
+  (`TIDE222`); a validation has no `run` list;
 - permission declarations, role grants, row policies, and field policies,
   including the reserved `tide.` namespace (`TIDE286`);
 - the safe typed expression subset, relationship paths, parameters, expected
