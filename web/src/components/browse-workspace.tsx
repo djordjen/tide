@@ -15,6 +15,7 @@ import {
   CircleCheck,
   Filter,
   FolderOpen,
+  Play,
   Plus,
   RefreshCw,
   Search,
@@ -28,6 +29,7 @@ import {
   MassUpdateDialog,
   massAssignableFields,
 } from "@/components/mass-update-dialog"
+import { SelectionActionDialog } from "@/components/selection-action-dialog"
 import { Badge } from "@/components/ui/badge"
 import { TideLine } from "@/components/tide-line"
 import { BrowseExportControl } from "@/components/browse-export-control"
@@ -55,6 +57,7 @@ import { useUrlParameter } from "@/lib/url-state"
 import { TideApiError, type TideApi } from "@/lib/api"
 import type {
   TideBrowsePresentation,
+  TideBrowseSelectionAction,
   TideFilterInput,
   TideFormPresentation,
   TidePresentationManifest,
@@ -199,6 +202,8 @@ export function BrowseWorkspace({
     () => new Set(),
   )
   const [massUpdating, setMassUpdating] = useState(false)
+  const [selectionAction, setSelectionAction] =
+    useState<TideBrowseSelectionAction | null>(null)
   const scrollReset = useRef<(() => void) | null>(null)
 
   const selectedFilter = view.named_filters.find(
@@ -332,9 +337,13 @@ export function BrowseWorkspace({
   const massUpdateOffered = Boolean(
     massUpdateDoor && form && massAssignableFields(form).length > 0,
   )
+  const selectionActions = view.selection_actions ?? []
+  // One selection for every set-shaped door: the checkboxes appear where
+  // a mass update or an action over a selection is offered.
+  const selectionOffered = massUpdateOffered || selectionActions.length > 0
   const gridSelection = useMemo(
     () =>
-      massUpdateOffered
+      selectionOffered
         ? {
             selected: massSelection,
             onToggle: (identity: string) =>
@@ -366,7 +375,7 @@ export function BrowseWorkspace({
               }),
           }
         : null,
-    [massSelection, massUpdateOffered, records, view.identity_field],
+    [massSelection, selectionOffered, records, view.identity_field],
   )
   const activeIndex = records.findIndex(
     (record) =>
@@ -1093,18 +1102,30 @@ export function BrowseWorkspace({
             />
           ) : null}
 
-          {massUpdateOffered && massSelection.size > 0 ? (
+          {selectionOffered && massSelection.size > 0 ? (
             <>
               <Badge variant="secondary" className="tabular-nums">
                 {massSelection.size.toLocaleString()} selected
               </Badge>
-              <Button
-                variant="outline"
-                onClick={() => setMassUpdating(true)}
-              >
-                <SquarePen />
-                Change…
-              </Button>
+              {massUpdateOffered ? (
+                <Button
+                  variant="outline"
+                  onClick={() => setMassUpdating(true)}
+                >
+                  <SquarePen />
+                  Change…
+                </Button>
+              ) : null}
+              {selectionActions.map((action) => (
+                <Button
+                  key={action.name}
+                  variant="outline"
+                  onClick={() => setSelectionAction(action)}
+                >
+                  <Play />
+                  {action.label}…
+                </Button>
+              ))}
               <Button
                 variant="ghost"
                 onClick={() => setMassSelection(new Set())}
@@ -1311,6 +1332,19 @@ export function BrowseWorkspace({
         selected={massSelection}
         onClose={() => setMassUpdating(false)}
         onApplied={() => {
+          void query.refetch()
+        }}
+      />
+    ) : null}
+    {selectionAction ? (
+      <SelectionActionDialog
+        api={api}
+        view={view}
+        action={selectionAction}
+        records={records}
+        selected={massSelection}
+        onClose={() => setSelectionAction(null)}
+        onExecuted={() => {
           void query.refetch()
         }}
       />

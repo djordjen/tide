@@ -56,6 +56,8 @@ from tide.api.contracts import (
     TideMassUpdateOutcome,
     TideMassUpdateResult,
     TideMassUpdateTarget as TideMassUpdateTargetInput,
+    TideActionSelectionOutcome,
+    TideActionSelectionResult,
     TideChangeInput,
     TideChangeResult,
     TideNewRecord,
@@ -150,6 +152,7 @@ from tide.presentation import (
 from tide.runtime import (
     AuthorizationError,
     ActionDisabled,
+    ActionSelectionError,
     Channel,
     ConcurrencyError,
     DeleteRestricted,
@@ -168,6 +171,7 @@ from tide.runtime import (
     VersionPreconditionRequired,
 )
 from tide.runtime.errors import ValidationIssue
+from tide.runtime.parameters import coerce_parameters
 from tide.reporting import (
     TypedReport,
     PdfDependencyMissing,
@@ -2114,6 +2118,26 @@ def build_fastapi_app(
                     400, 401, 403, 404, 408, 409, 412, 413, 422, 428
                 ),
             )
+            if action.get("selection", "single") == "multiple":
+                app.add_api_route(
+                    f"{resource_path}/_actions/{action_name}",
+                    _action_selection_endpoint(
+                        action_service,
+                        entity,
+                        primary_key,
+                        action_name,
+                        action,
+                        request_context,
+                    ),
+                    methods=["POST"],
+                    response_model=TideActionSelectionResult,
+                    name=f"{action.get('label') or action_name} (selection)",
+                    operation_id=(
+                        f"{action_name}{preview.record_models[entity_name].__name__.removesuffix('Record')}Selection"
+                    ),
+                    tags=[tag],
+                    responses=_documented_errors(400, 401, 403, 408, 413, 422, 428),
+                )
 
         if attachments is not None and file_fields(entity):
             app.add_api_route(
@@ -2626,6 +2650,120 @@ def _action_endpoint(
         primary_key,
     )
     return execute_action
+
+
+class TideActionSelectionInput(BaseModel):
+    """The selected rows, and the declared parameters once for all of them."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    targets: list[TideMassUpdateTargetInput] = PydanticField(
+        ...,
+        min_length=1,
+        max_length=MASS_UPDATE_TARGET_LIMIT,
+        description=(
+            "The selected rows, each with the version its caller observed -- "
+            'an integer, or "null" for a row whose adopted token was never '
+            "written."
+        ),
+    )
+    parameters: dict[str, Any] = PydanticField(default_factory=dict)
+
+
+def _action_selection_endpoint(
+    actions: ActionService,
+    entity: NormalizedEntity,
+    primary_key: NormalizedField,
+    action_name: str,
+    action: Mapping[str, Any],
+    context_dependency: Any,
+) -> Any:
+    def execute_action_selection(
+        payload: TideActionSelectionInput = Body(),
+        context: RequestContext = Depends(context_dependency),
+        idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+        acknowledge_warnings: list[str] = Query(
+            default_factory=list,
+            description=_ACKNOWLEDGE_WARNINGS_DOC,
+        ),
+    ) -> TideActionSelectionResult:
+        if action.get("idempotent") and idempotency_key is None:
+            raise _precondition_required("Idempotency-Key header is required")
+        # An identity that does not coerce refuses its own row, never the
+        # request, exactly as on the mass-update door.
+        entries: list[tuple[bool, Any]] = []
+        for wire_target in payload.targets:
+            try:
+                typed_identity = _coerce_identity(
+                    actions.model, primary_key, wire_target.identity
+                )
+            except (TypeError, ValueError, InvalidOperation):
+                entries.append((False, wire_target.identity))
+                continue
+            expected: int | NullVersion | None = (
+                NULL_VERSION if wire_target.version == "null" else wire_target.version
+            )
+            entries.append((True, MassUpdateTarget(typed_identity, expected)))
+        targets = [target for coerced, target in entries if coerced]
+        try:
+            if targets:
+                result = actions.execute_selection(
+                    entity.name,
+                    action_name,
+                    targets,
+                    payload.parameters,
+                    context,
+                    idempotency_key=idempotency_key,
+                    acknowledged_warnings=frozenset(acknowledge_warnings),
+                )
+                service_outcomes = iter(result.outcomes)
+            else:
+                # Nothing coercible: still answer 403 or 422 before an
+                # all-refused report, as the service would have.
+                actions.security.authorize_action(entity, action, context)
+                coerce_parameters(
+                    action.get("parameters") or {},
+                    payload.parameters,
+                    rule="action_parameter",
+                )
+                service_outcomes = iter(())
+        except ActionSelectionError as error:
+            raise _bad_request(str(error)) from error
+        outcomes: list[TideActionSelectionOutcome] = []
+        for coerced, value in entries:
+            if not coerced:
+                outcomes.append(
+                    TideActionSelectionOutcome(
+                        identity=value,
+                        status="refused",
+                        code="invalid_identity",
+                        message="record identity has an invalid type",
+                    )
+                )
+                continue
+            outcome = next(service_outcomes)
+            outcomes.append(
+                TideActionSelectionOutcome(
+                    identity=value.identity,
+                    status=outcome.status,  # type: ignore[arg-type]
+                    code=outcome.code,
+                    message=outcome.message,
+                    issues=_wire_mass_update_issues(outcome.issues),
+                    notices=_wire_mass_update_issues(outcome.notices),
+                    version=outcome.version,
+                )
+            )
+        executed = sum(1 for outcome in outcomes if outcome.status == "executed")
+        return TideActionSelectionResult(
+            outcomes=tuple(outcomes),
+            executed=executed,
+            refused=len(outcomes) - executed,
+        )
+
+    execute_action_selection.__name__ = (
+        f"execute_{entity.name.replace('.', '_')}_{action_name}_selection"
+    )
+    return execute_action_selection
 
 
 def _duplicate_draft_endpoint(

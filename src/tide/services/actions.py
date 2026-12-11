@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from tide.compiler.expressions import EVALUATION_ERRORS, evaluate_expression
@@ -13,13 +13,16 @@ from tide.compiler.normalized import ApplicationModel
 from tide.runtime.context import RequestContext
 from tide.runtime.errors import (
     ActionDisabled,
+    ActionSelectionError,
     ActionStoreError,
     ConcurrencyError,
     IdempotencyConflict,
     NotFoundError,
     NullVersion,
     TideRuntimeError,
+    ValidationFailed,
     ValidationIssue,
+    VersionPreconditionRequired,
 )
 from tide.runtime.parameters import coerce_parameters
 from tide.security.engine import SecurityEngine
@@ -31,7 +34,12 @@ from tide.services.action_store import (
     IdempotencyStatus,
     serialize_action_value,
 )
-from tide.services.records import MutationSource, RecordsService
+from tide.services.records import (
+    MASS_UPDATE_TARGET_LIMIT,
+    MassUpdateTarget,
+    MutationSource,
+    RecordsService,
+)
 
 ActionHandler = Callable[[dict[str, Any], RequestContext, Mapping[str, Any]], Any]
 
@@ -47,6 +55,60 @@ class ActionOutcome:
 
     record: dict[str, Any]
     notices: tuple[ValidationIssue, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ActionRowOutcome:
+    """One selected row's answer: executed, or refused with the one-record reason."""
+
+    identity: Any
+    status: str
+    code: str | None = None
+    message: str | None = None
+    issues: tuple[ValidationIssue, ...] = ()
+    notices: tuple[ValidationIssue, ...] = ()
+    version: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ActionSelectionResult:
+    """Per-row outcomes in request order, with the counts already summed."""
+
+    outcomes: tuple[ActionRowOutcome, ...]
+    executed: int
+    refused: int
+
+
+def validate_selection_request(
+    model: ApplicationModel,
+    entity_name: str,
+    action_name: str,
+    targets: Sequence[MassUpdateTarget],
+) -> Mapping[str, Any]:
+    """Every declaration-level check a selection must pass before row one.
+
+    A module function so the local service and the remote twin judge a
+    request with the same rules, and both terminal modes refuse it alike.
+    """
+
+    entity = model.entity(entity_name)
+    action = entity.actions.get(action_name)
+    if action is None:
+        raise NotFoundError(f"action {entity_name}.{action_name} was not found")
+    if action.get("selection", "single") != "multiple":
+        raise ActionSelectionError(
+            f"action {entity_name}.{action_name} is not offered over a selection"
+        )
+    if not targets:
+        raise ActionSelectionError(
+            "an action over a selection requires at least one target"
+        )
+    if len(targets) > MASS_UPDATE_TARGET_LIMIT:
+        raise ActionSelectionError(
+            "an action over a selection accepts at most "
+            f"{MASS_UPDATE_TARGET_LIMIT} targets"
+        )
+    return action
 
 
 class ActionService:
@@ -234,6 +296,103 @@ class ActionService:
         self._finish_audit(audit, outcome=outcome)
         return ActionOutcome(record=result, notices=notices)
 
+    def execute_selection(
+        self,
+        entity_name: str,
+        action_name: str,
+        targets: Sequence[MassUpdateTarget],
+        payload: Mapping[str, Any],
+        context: RequestContext,
+        *,
+        idempotency_key: str | None = None,
+        acknowledged_warnings: frozenset[str] = frozenset(),
+    ) -> ActionSelectionResult:
+        """Run one action on each selected row, answering row by row.
+
+        The one-record execution run N times (ruled "S1 A, S2 A"): every
+        per-record rule -- `enabled_when`, the locks, validation, the warning
+        gate, versions, audit -- meets each row as it would one click on that
+        record, and each row is its own commit, so a refusal costs its
+        siblings nothing. Only what is wrong with the request itself refuses
+        the whole call: the declaration, the person's permission, a
+        parameter that does not type. The parameters are typed once, for
+        the whole set.
+
+        An idempotency key covers the request: each row's own key is derived
+        from it and the row's identity, so a retried request answers the
+        rows that already ran from the record of them and runs the rest.
+        """
+
+        entity = self.model.entity(entity_name)
+        action = validate_selection_request(
+            self.model, entity_name, action_name, targets
+        )
+        self.security.authorize_action(entity, action, context)
+        key = _validate_idempotency_key(idempotency_key)
+        typed = coerce_parameters(
+            action.get("parameters") or {},
+            payload,
+            rule="action_parameter",
+        )
+        version_field = entity.version_field
+        outcomes: list[ActionRowOutcome] = []
+        for target in targets:
+            try:
+                if version_field is not None and target.expected_version is None:
+                    raise VersionPreconditionRequired(entity.name)
+                done = self.execute(
+                    entity_name,
+                    action_name,
+                    target.identity,
+                    typed,
+                    context,
+                    idempotency_key=(
+                        _row_key(key, target.identity) if key is not None else None
+                    ),
+                    expected_version=target.expected_version,
+                    acknowledged_warnings=acknowledged_warnings,
+                )
+            except ValidationFailed as error:
+                outcomes.append(
+                    ActionRowOutcome(
+                        identity=target.identity,
+                        status="refused",
+                        code=error.code,
+                        message=str(error),
+                        issues=tuple(error.issues),
+                    )
+                )
+                continue
+            except TideRuntimeError as error:
+                outcomes.append(
+                    ActionRowOutcome(
+                        identity=target.identity,
+                        status="refused",
+                        code=error.code,
+                        message=str(error),
+                    )
+                )
+                continue
+            version = (
+                done.record.get(version_field.name)
+                if version_field is not None
+                else None
+            )
+            outcomes.append(
+                ActionRowOutcome(
+                    identity=target.identity,
+                    status="executed",
+                    notices=done.notices,
+                    version=version if isinstance(version, int) else None,
+                )
+            )
+        executed = sum(1 for outcome in outcomes if outcome.status == "executed")
+        return ActionSelectionResult(
+            outcomes=tuple(outcomes),
+            executed=executed,
+            refused=len(outcomes) - executed,
+        )
+
     def _replay(
         self,
         previous: IdempotencyRecord,
@@ -353,6 +512,17 @@ def _fingerprint(
         }
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _row_key(key: str, identity: Any) -> str:
+    """One selected row's key, derived from the request's and the row's identity.
+
+    A hash, so any request key a caller may send yields a key the store
+    accepts; `repr` keeps the integer 5 and the string "5" apart.
+    """
+
+    digest = hashlib.sha256(f"{key}\x1f{identity!r}".encode("utf-8")).hexdigest()
+    return f"selection:{digest}"
 
 
 def _validate_idempotency_key(value: str | None) -> str | None:

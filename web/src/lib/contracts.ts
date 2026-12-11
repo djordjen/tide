@@ -410,6 +410,41 @@ export interface TideMassUpdateResult {
   refused: number
 }
 
+/**
+ * An action this principal may run over a selection of a browse's rows:
+ * everything needed to ask first and to call, like the mass-update door.
+ */
+export interface TideBrowseSelectionAction {
+  name: string
+  label: string
+  /** The `_actions/{name}` door under the browse's resource path. */
+  path: string
+  idempotent: boolean
+  /** The question asked before it runs, as declared. */
+  confirm: string | null
+  parameters: TideParameter[]
+  /** As on the mass-update door: null means targets travel without versions. */
+  version_field: string | null
+  limit: number
+}
+
+export interface TideActionSelectionOutcome {
+  identity: number | string
+  status: "executed" | "refused"
+  code: string | null
+  message: string | null
+  issues: TideValidationIssue[]
+  notices: TideValidationIssue[]
+  version: number | null
+}
+
+export interface TideActionSelectionResult {
+  /** Per-row outcomes in request order, with the counts already summed. */
+  outcomes: TideActionSelectionOutcome[]
+  executed: number
+  refused: number
+}
+
 export interface TideBrowsePresentation {
   view: string
   entity: string
@@ -462,6 +497,12 @@ export interface TideBrowsePresentation {
    * permission alike -- means offer no selection and no dialog.
    */
   mass_update?: TideBrowseMassUpdate | null
+  /**
+   * Actions offered over a selection of rows. Optional for the version-skew
+   * reason its neighbours give: an older server sends none, and the grid
+   * offers none.
+   */
+  selection_actions?: TideBrowseSelectionAction[]
 }
 
 export interface TidePresentationFormGroup {
@@ -526,6 +567,8 @@ export interface TidePresentationFormAction {
   // the type for the same reason a report's is: a manifest from an older
   // server simply has none, and the action then behaves as before.
   parameters?: TideParameter[]
+  /** The question a form asks before it runs the action, as declared. */
+  confirm?: string | null
 }
 
 export interface TideFormPresentation {

@@ -537,6 +537,13 @@ class ActionSource(SourceModel):
     audit: bool = True
     transition: TransitionSource | None = None
     parameters: dict[str, ParameterSource] = Field(default_factory=dict)
+    selection: Literal["single", "multiple"] = "single"
+    """``multiple`` also offers the action over a selection of rows (XAF's
+    RequireMultipleObjects): the same action, run once per selected row and
+    answered row by row. It stays on the record as well."""
+    confirm: str | None = Field(default=None, min_length=1)
+    """The question a form asks before it runs the action. The doors that
+    are calls -- REST, MCP -- are their own confirmation."""
 
 
 class FilterSource(SourceModel):

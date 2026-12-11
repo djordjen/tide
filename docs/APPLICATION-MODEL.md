@@ -702,6 +702,38 @@ The handler receives the typed mapping as its third argument; parameter
 names must be plain identifiers (TIDE292), and `enabled_when` never sees
 them — it guards the button, which exists before the input does.
 
+## Actions over a selection
+
+An action may also be offered over a selection of rows — XAF's
+`RequireMultipleObjects`:
+
+```yaml
+actions:
+  post:
+    label: Post
+    execute: actions.post_invoice
+    selection: multiple
+  void:
+    label: Void
+    execute: actions.void_invoice
+    confirm: Voiding cancels the invoice for good.
+```
+
+`selection: multiple` runs the same action once per selected row — the same
+handler, the same `enabled_when`, locks, validations and audit, each row its
+own commit — and answers row by row, as a mass update does. A row the action
+does not apply to is refused by name and the others run; a refusal is never
+silent. Its parameters are asked once for the whole set. It stays on the
+record as well. The Web browse offers it beside **Change…** once rows are
+checked, the terminal beside **Mass update** once rows are marked (Space);
+both name every refused row afterwards and offer **Run anyway** to the rows
+only warnings refused. The default is `single`.
+
+`confirm:` is the question a form asks before it runs the action — on the
+record and over a selection alike. With a required parameter it is asked in
+the same dialog; without one the dialog asks only the question. REST and
+MCP callers are their own confirmation.
+
 An entity may declare `appearance:` rules — what a record means on sight,
 before anyone opens it:
 

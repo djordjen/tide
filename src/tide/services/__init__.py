@@ -1,4 +1,9 @@
-from tide.services.actions import ActionOutcome, ActionService
+from tide.services.actions import (
+    ActionOutcome,
+    ActionRowOutcome,
+    ActionSelectionResult,
+    ActionService,
+)
 from tide.services.audit import AuditHistoryReader, AuditHistoryService
 from tide.services.search import GlobalSearchService, SearchGroup, SearchHit
 from tide.services.action_store import (
@@ -45,6 +50,8 @@ __all__ = [
     "SaveHook",
     "ValidationHandler",
     "ActionOutcome",
+    "ActionRowOutcome",
+    "ActionSelectionResult",
     "ActionService",
     "ActionAuditEvent",
     "ActionExecutionStore",

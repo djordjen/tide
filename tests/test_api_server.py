@@ -301,6 +301,7 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
                         "required": False,
                     }
                 ],
+                "confirm": None,
             },
             {
                 "name": "void",
@@ -314,6 +315,7 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
                         "required": True,
                     }
                 ],
+                "confirm": "Voiding cancels the invoice for good.",
             },
         ]
         assert list(invoice_form["fields"]) == [

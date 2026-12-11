@@ -61,6 +61,8 @@ The v0.1 compiler checks:
 - static project-handler module/function resolution without importing code;
 - a validation answered by `assert` or by `handler`, never neither or both
   (`TIDE222`); a validation has no `run` list;
+- an action's `selection` is `single` or `multiple`, and its `confirm`, when
+  given, is not empty;
 - permission declarations, role grants, row policies, and field policies,
   including the reserved `tide.` namespace (`TIDE286`);
 - the safe typed expression subset, relationship paths, parameters, expected

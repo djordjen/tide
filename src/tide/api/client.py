@@ -20,6 +20,7 @@ from tide.api.contracts import (
     TideLookupSourceInput,
     TideNamedFilterRef,
     TideMassUpdateResult,
+    TideActionSelectionResult,
     TideChangeInput,
     TideChangeResult,
     TideNewRecord,
@@ -647,6 +648,51 @@ class TideApiClient:
             json=_encode_generic(payload or {}),
         )
         return self._record_response(entity, response)
+
+    def execute_action_selection(
+        self,
+        entity_name: str,
+        action_name: str,
+        targets: Sequence[Mapping[str, Any]],
+        payload: Mapping[str, Any] | None = None,
+        *,
+        idempotency_key: str | None = None,
+        acknowledge_warnings: Sequence[str] = (),
+    ) -> TideActionSelectionResult:
+        """Run one action over the selected rows in a single request.
+
+        Each target is already wire-shaped -- an ``identity`` plus the
+        version assertion spelled as the wire spells it. The answer is a
+        per-row outcome report, never a partial error.
+        """
+
+        entity = self.model.entity(entity_name)
+        action = entity.actions.get(action_name)
+        if action is None or action.get("expose", {}).get("rest") is not True:
+            raise TideApiContractError(
+                f"action {entity_name}.{action_name} is not exposed through REST"
+            )
+        response = self._request(
+            "POST",
+            f"{self._resource_path(entity_name)}/_actions/{quote(action_name, safe='')}",
+            expected=(200,),
+            headers=_precondition_headers(
+                if_match=None, idempotency_key=idempotency_key
+            ),
+            params=self._acknowledge_params(acknowledge_warnings),
+            json={
+                "targets": [dict(target) for target in targets],
+                "parameters": _encode_generic(payload or {}),
+            },
+        )
+        try:
+            return TideActionSelectionResult.model_validate(
+                self._json_object(response)
+            )
+        except ValidationError as error:
+            raise TideApiContractError(
+                "server returned an invalid action-selection result"
+            ) from error
 
     def audit_history(
         self,

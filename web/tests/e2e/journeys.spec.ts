@@ -1338,3 +1338,79 @@ test("changes a selection at once, and each row answers for itself", async ({
     "USD",
   )
 })
+
+test("posts a selection at once, and a draft without lines answers by name", async ({
+  page,
+}) => {
+  await signIn(page)
+
+  // Two drafts of this journey's own: one with a line, which Post applies
+  // to, and one without, which Post's guard excludes.
+  async function draft(withLine: boolean) {
+    await page.getByRole("button", { name: "New" }).click()
+    await page.getByRole("button", { name: "Select Customer" }).click()
+    const customers = page.getByRole("dialog", { name: "Select Customer" })
+    await customers.getByRole("row", { name: /ADRIA/ }).click()
+    await customers.getByRole("button", { name: "Select" }).click()
+    if (withLine) {
+      await page.getByRole("button", { name: "Add Line" }).click()
+      await page.getByRole("button", { name: "Select Product" }).click()
+      const products = page.getByRole("dialog", { name: "Select Product" })
+      await products.getByRole("row", { name: /CONS/ }).click()
+      await products.getByRole("button", { name: "Select" }).click()
+      await expect(
+        page.getByRole("textbox", { name: "Unit Price" }),
+      ).toHaveValue("85.00")
+      await page.getByRole("textbox", { name: "Quantity" }).fill("2")
+      await page.getByRole("button", { name: "Apply Line" }).click()
+    }
+    await page.getByRole("button", { name: "Save", exact: true }).click()
+    await expect(
+      page.getByRole("button", { name: "Save", exact: true }),
+    ).toHaveCount(0)
+  }
+  await draft(false)
+  await draft(true)
+
+  // Other journeys mint invoices too and the grid is virtualized: newest
+  // first puts this journey's pair in the first two rows, whatever ran
+  // before it.
+  await page.getByRole("button", { name: "Number", exact: true }).click()
+  await page.getByRole("button", { name: "Number", exact: true }).click()
+  const withLine = page.locator('[role="row"][data-row-index="0"]')
+  const withoutLine = page.locator('[role="row"][data-row-index="1"]')
+  await expect(withLine).toContainText("170.00")
+  await expect(withoutLine).toContainText("0.00")
+  const posting = ((await withLine.textContent()) ?? "").match(
+    /INV-\d{4}-\d{4}/,
+  )?.[0]
+  const refused = ((await withoutLine.textContent()) ?? "").match(
+    /INV-\d{4}-\d{4}/,
+  )?.[0]
+  expect(posting).toBeTruthy()
+  expect(refused).toBeTruthy()
+
+  await withLine.getByRole("checkbox", { name: /^Select row/ }).check()
+  await withoutLine.getByRole("checkbox", { name: /^Select row/ }).check()
+  await expect(page.getByText("2 selected")).toBeVisible()
+
+  await page.getByRole("button", { name: "Post…" }).click()
+  const dialog = page.getByRole("dialog", { name: /^Post/ })
+  await dialog.getByRole("button", { name: "Post 2", exact: true }).click()
+
+  // Each row answers for itself: the draft with a line posts, the empty one
+  // is refused by name rather than skipped in silence.
+  await expect(dialog.getByText("Post ran on 1 of 2 records.")).toBeVisible()
+  const refusal = dialog.getByTestId("selection-action-refusal")
+  await expect(refusal).toHaveCount(1)
+  await expect(refusal).toContainText(refused!)
+  await expect(refusal).toContainText("disabled")
+  await dialog.getByRole("button", { name: "Close", exact: true }).click()
+
+  await expect(
+    page.getByRole("row", { name: new RegExp(posting!) }),
+  ).toContainText("Posted")
+  await expect(
+    page.getByRole("row", { name: new RegExp(refused!) }),
+  ).toContainText("Draft")
+})

@@ -51,6 +51,11 @@ class ParametersScreen(ModalScreen[dict[str, Any] | None]):
         color: $text-muted;
     }
 
+    .parameter-question {
+        height: auto;
+        margin-bottom: 1;
+    }
+
     #parameters-dialog Input {
         margin-bottom: 1;
     }
@@ -74,15 +79,31 @@ class ParametersScreen(ModalScreen[dict[str, Any] | None]):
         parameters: Mapping[str, Mapping[str, Any]],
         *,
         confirm_label: str = "OK",
+        question: str | None = None,
     ) -> None:
         super().__init__()
         self.dialog_title = title
         self.parameters = parameters
         self.confirm_label = confirm_label
+        self.question = question
 
     def compose(self) -> ComposeResult:
         with Vertical(id="parameters-dialog"):
-            yield Static(f"{self.dialog_title} parameters", id="parameters-title")
+            # With nothing to collect the dialog is only the question an
+            # action asks before it runs.
+            yield Static(
+                f"{self.dialog_title} parameters"
+                if self.parameters
+                else self.dialog_title,
+                id="parameters-title",
+            )
+            if self.question:
+                yield Static(
+                    self.question,
+                    id="parameters-question",
+                    classes="parameter-question",
+                    markup=False,
+                )
             for name, definition in self.parameters.items():
                 requirement = (
                     "required"

@@ -27,12 +27,15 @@ from tide.reporting.document import ReportDocument
 from tide.security import PROTECTED
 from tide.services import (
     ActionOutcome,
+    ActionRowOutcome,
+    ActionSelectionResult,
     AuditEvent,
     MassUpdateResult,
     MassUpdateRowOutcome,
     MassUpdateTarget,
     QueryPage,
 )
+from tide.services.actions import validate_selection_request
 from tide.services.records import validate_mass_update_request
 from tide.sessions import RecordSession
 from tide.walks import (
@@ -667,6 +670,57 @@ class RemoteActionService:
                 ) from error
             raise
         return ActionOutcome(record=envelope.values, notices=envelope.notices)
+
+    def execute_selection(
+        self,
+        entity_name: str,
+        action_name: str,
+        targets: Sequence[MassUpdateTarget],
+        payload: Mapping[str, Any],
+        _context: RequestContext,
+        *,
+        idempotency_key: str | None = None,
+        acknowledged_warnings: frozenset[str] = frozenset(),
+    ) -> ActionSelectionResult:
+        """One request for the whole selection; the server runs the loop.
+
+        The twin judges the declaration locally with the service's own rules,
+        so both terminal modes refuse a bad request alike and nothing the
+        declaration refuses reaches the wire.
+        """
+
+        validate_selection_request(
+            self.client.model, entity_name, action_name, targets
+        )
+        result = self.client.execute_action_selection(
+            entity_name,
+            action_name,
+            [_wire_mass_target(target) for target in targets],
+            payload,
+            idempotency_key=idempotency_key,
+            acknowledge_warnings=sorted(acknowledged_warnings),
+        )
+        if len(result.outcomes) != len(targets):
+            raise TideApiContractError(
+                "server answered a different number of action outcomes "
+                "than targets sent"
+            )
+        return ActionSelectionResult(
+            outcomes=tuple(
+                ActionRowOutcome(
+                    identity=target.identity,
+                    status=outcome.status,
+                    code=outcome.code,
+                    message=outcome.message,
+                    issues=_service_issues(outcome.issues),
+                    notices=_service_issues(outcome.notices),
+                    version=outcome.version,
+                )
+                for target, outcome in zip(targets, result.outcomes)
+            ),
+            executed=result.executed,
+            refused=result.refused,
+        )
 
 
 class RemoteAuditHistoryService:

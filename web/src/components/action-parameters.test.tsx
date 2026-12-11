@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   ActionParametersForm,
+  actionAsksFirst,
   actionOpensDialog,
 } from "@/components/parameters"
 import type { TidePresentationFormAction } from "@/lib/contracts"
@@ -41,6 +42,15 @@ const POST_ACTION: TidePresentationFormAction = {
     },
   ],
 }
+
+describe("a declared question", () => {
+  it("is asked first, with or without parameters", () => {
+    expect(actionAsksFirst(POST_ACTION)).toBe(false)
+    expect(actionAsksFirst({ ...POST_ACTION, confirm: "Post it?" })).toBe(true)
+    expect(actionAsksFirst(VOID_ACTION)).toBe(true)
+    expect(actionAsksFirst({ ...VOID_ACTION, confirm: null })).toBe(true)
+  })
+})
 
 describe("the dialog rule", () => {
   it("opens only for an action with a required parameter", () => {

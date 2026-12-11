@@ -201,6 +201,10 @@ actions:
     execute: actions.post_invoice
     expose: {rest: true, mcp: true}
     idempotent: true
+    # Also offered over a selection of invoices: each one is posted as a
+    # click on it would post it, and answers for itself -- a draft without
+    # lines is refused by name while the others post.
+    selection: multiple
     # Optional, so Post stays one click: an optional parameter is a
     # programmatic door. Declaring it is what already let the fake-data
     # seeder backdate posts through the real pipeline, now open to any
@@ -222,6 +226,9 @@ actions:
     execute: actions.void_invoice
     expose: {rest: true, mcp: true}
     idempotent: true
+    # Asked in the same dialog as the reason, so voiding takes no extra
+    # click; REST and MCP callers are their own confirmation.
+    confirm: Voiding cancels the invoice for good.
     # Required, so every surface asks before it voids: a cancellation
     # that cannot say why is the kind of record an auditor sends back.
     parameters:

@@ -10,6 +10,7 @@ from tide.services.records import MASS_UPDATE_TARGET_LIMIT
 from tide.api.contracts import (
     TideBrowseMassUpdate,
     TideBrowsePresentation,
+    TideBrowseSelectionAction,
     TideFormPresentation,
     TidePresentationColumn,
     TideValueLabel,
@@ -274,6 +275,32 @@ def build_presentation_manifest(
                     if "update" in exposure.operations
                     and "update" in capabilities.operations
                     else None
+                ),
+                # Every action the entity offers over a selection that this
+                # principal may run and this server routes: the declaration
+                # is the one place that says so, so every browse of the
+                # entity offers it.
+                selection_actions=tuple(
+                    TideBrowseSelectionAction(
+                        name=action_name,
+                        label=action_label(action_name, action),
+                        path=f"{root_path}/_actions/{quote(action_name, safe='')}",
+                        idempotent=bool(action.get("idempotent")),
+                        confirm=action.get("confirm"),
+                        parameters=parameter_descriptors(
+                            action.get("parameters", {})
+                        ),
+                        version_field=(
+                            entity.version_field.name
+                            if entity.version_field is not None
+                            else None
+                        ),
+                        limit=MASS_UPDATE_TARGET_LIMIT,
+                    )
+                    for action_name, action in entity.actions.items()
+                    if action.get("selection", "single") == "multiple"
+                    and action.get("expose", {}).get("rest") is True
+                    and action_name in capabilities.actions
                 ),
             )
             items.append(
@@ -628,6 +655,7 @@ def _form_contract(
                 parameters=parameter_descriptors(
                     entity.actions[action_name].get("parameters", {})
                 ),
+                confirm=entity.actions[action_name].get("confirm"),
             )
             for action_name in (
                 str(name)

@@ -3,6 +3,8 @@ import type {
   TideBrowserSessionInfo,
   TideBrowseMassUpdate,
   TideBrowsePresentation,
+  TideBrowseSelectionAction,
+  TideActionSelectionResult,
   TideMassUpdateResult,
   TideMassUpdateTarget,
   TideConnection,
@@ -996,6 +998,31 @@ export class TideApi {
       {
         method: "POST",
         body: JSON.stringify({ changes, targets }),
+      },
+      signal,
+    )
+  }
+
+  executeActionSelection(
+    action: TideBrowseSelectionAction,
+    targets: TideMassUpdateTarget[],
+    // The declared parameters once, for every row; strings, typed by the
+    // action service exactly as on the one-record door.
+    parameters: Record<string, string>,
+    idempotencyKey: string | null,
+    acknowledgeWarnings: readonly string[] = [],
+    signal?: AbortSignal,
+  ): Promise<TideActionSelectionResult> {
+    // One request for the whole selection; refusals come back inside the
+    // 200 as per-row outcomes, never as an error.
+    return this.request<TideActionSelectionResult>(
+      withAcknowledgements(action.path, acknowledgeWarnings),
+      {
+        method: "POST",
+        body: JSON.stringify({ targets, parameters }),
+        headers: idempotencyKey
+          ? { "Idempotency-Key": idempotencyKey }
+          : undefined,
       },
       signal,
     )

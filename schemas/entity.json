@@ -111,6 +111,28 @@
           },
           "title": "Parameters",
           "type": "object"
+        },
+        "selection": {
+          "default": "single",
+          "enum": [
+            "single",
+            "multiple"
+          ],
+          "title": "Selection",
+          "type": "string"
+        },
+        "confirm": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm"
         }
       },
       "required": [

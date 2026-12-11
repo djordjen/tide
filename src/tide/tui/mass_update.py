@@ -263,17 +263,23 @@ class MassUpdateReportScreen(ModalScreen[None]):
         updated: int,
         total: int,
         refusals: Sequence[tuple[str, str]],
+        *,
+        headline: str | None = None,
     ) -> None:
         super().__init__()
         self.updated = updated
         self.total = total
         self.refusals = tuple(refusals)
+        # An action over a selection reports in the same shape, in its own
+        # words: "Post ran on 2 of 3 records".
+        self.headline = headline
 
     def compose(self) -> ComposeResult:
         with Vertical(id="mass-report-dialog"):
             yield Static(
-                f"Updated {self.updated} of {self.total} records",
+                self.headline or f"Updated {self.updated} of {self.total} records",
                 id="mass-report-title",
+                markup=False,
             )
             for label, message in self.refusals:
                 yield Static(

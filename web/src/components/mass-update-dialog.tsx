@@ -13,6 +13,10 @@ import {
 } from "@/components/ui/select"
 import { useDialogFocus } from "@/lib/dialog-focus"
 import { TideApiError, type TideApi } from "@/lib/api"
+import {
+  selectionTargets,
+  warningOnlyRefusals,
+} from "@/lib/selection-targets"
 import type {
   TideBrowseMassUpdate,
   TideBrowsePresentation,
@@ -113,61 +117,21 @@ export function MassUpdateDialog({
       labels.get(String(identity)) ?? String(identity)
   }, [records, view.columns, view.identity_field])
 
-  const selectedRecords = useMemo(
-    () =>
-      records.filter((record) =>
-        selected.has(String(record[view.identity_field])),
-      ),
-    [records, selected, view.identity_field],
-  )
-
   const buildTargets = (
     identities?: ReadonlySet<string>,
   ): {
     targets: TideMassUpdateTarget[]
     unreadable: TideMassUpdateOutcome[]
-  } => {
-    const targets: TideMassUpdateTarget[] = []
-    const unreadable: TideMassUpdateOutcome[] = []
-    for (const record of selectedRecords) {
-      const identity = record[view.identity_field] as number | string
-      if (identities && !identities.has(String(identity))) {
-        continue
-      }
-      if (massUpdate.version_field === null) {
-        targets.push({ identity })
-        continue
-      }
-      const token = record[massUpdate.version_field]
-      if (typeof token === "number") {
-        targets.push({ identity, version: token })
-      } else if (token === null || token === undefined) {
-        // An adopted row whose token was never written: assert exactly
-        // that, and the successful write heals it.
-        targets.push({ identity, version: "null" })
-      } else {
-        // A token a field policy withheld cannot be asserted; refusing
-        // the row here is honest, guessing a version is not.
-        unreadable.push({
-          identity,
-          status: "refused",
-          code: "version_unreadable",
-          message: "the record's version is not readable here",
-          issues: [],
-          notices: [],
-          version: null,
-        })
-      }
-    }
-    return { targets, unreadable }
-  }
+  } =>
+    selectionTargets(
+      records,
+      selected,
+      view.identity_field,
+      massUpdate.version_field,
+      identities,
+    )
 
-  const warningRows = (report?.refusals ?? []).filter(
-    (outcome) =>
-      outcome.code === "validation_failed" &&
-      outcome.issues.length > 0 &&
-      outcome.issues.every((issue) => issue.severity === "warning"),
-  )
+  const warningRows = warningOnlyRefusals(report?.refusals ?? [])
   const warningMessages = [
     ...new Set(
       warningRows.flatMap((outcome) =>

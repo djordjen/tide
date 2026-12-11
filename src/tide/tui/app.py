@@ -6,6 +6,7 @@ import asyncio
 from pathlib import Path
 from threading import Lock
 from typing import Any, Mapping, TypeVar
+from uuid import uuid4
 
 from textual import events, work
 from textual.app import App, ComposeResult, ScreenStackError
@@ -44,6 +45,7 @@ from tide.presentation import (
 )
 from tide.runtime import (
     NULL_VERSION,
+    ActionSelectionError,
     DeleteRestricted,
     MassAssignmentError,
     RequestContext,
@@ -53,6 +55,8 @@ from tide.reporting import ReportService
 from tide.security import PROTECTED
 from tide.tui.table import emphasized, list_cell_text, table_cell, table_label
 from tide.services import (
+    ActionRowOutcome,
+    ActionSelectionResult,
     ActionService,
     AuditHistoryReader,
     AuditHistoryService,
@@ -71,6 +75,8 @@ from tide.tui.warnings import WarningsScreen
 from tide.tui.confirm import DeleteConfirmationScreen
 from tide.tui.form import ReopenRecordEdit, RecordEditScreen, select_form_view
 from tide.tui.parameters import ParametersScreen
+from tide.tui.selection import SelectionActionChooser
+from tide.labels import humanize
 from tide.tui.report import ReportPreviewScreen
 
 
@@ -210,6 +216,7 @@ class TideApp(App[None]):
         Binding("e", "edit_record", "Edit"),
         Binding("space", "toggle_mark", "Mark", show=False),
         Binding("m", "mass_update", "Mass update", show=False),
+        Binding("a", "run_selection", "Run on marked", show=False),
         Binding("u", "duplicate_record", "Duplicate"),
         Binding("delete", "delete_record", "Delete"),
         Binding("r", "reload", "Refresh"),
@@ -379,6 +386,17 @@ class TideApp(App[None]):
             )
             mass_update_button.display = self._mass_update_allowed
             yield mass_update_button
+            # The actions offered over a selection, beside the other
+            # set-shaped door: one button, named for the action when there
+            # is one and choosing when there are several. It follows the
+            # workspace, like the marks it runs on.
+            selection_button = Button(
+                self._selection_button_label(0),
+                id="selection-action",
+                disabled=True,
+            )
+            selection_button.display = False
+            yield selection_button
             yield Button("Preview", id="preview-report", disabled=True)
             yield Button("Summary", id="summary-report", disabled=True)
             history_button = Button("History", id="audit-history", disabled=True)
@@ -411,6 +429,7 @@ class TideApp(App[None]):
 
     def _sync_terminal_layout(self, width: int) -> None:
         self.screen.set_class(width < 100, "compact-terminal")
+        self._update_mass_update_controls()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "refresh-page":
@@ -423,6 +442,8 @@ class TideApp(App[None]):
             self.action_delete_record()
         elif event.button.id == "mass-update":
             self.action_mass_update()
+        elif event.button.id == "selection-action":
+            self.action_run_selection()
         elif event.button.id == "preview-report":
             self.action_preview_report()
         elif event.button.id == "summary-report":
@@ -506,7 +527,7 @@ class TideApp(App[None]):
         self.open_record(self._current_records[table.cursor_row][primary_key])
 
     def action_toggle_mark(self) -> None:
-        if not self._mass_update_allowed:
+        if not (self._mass_update_allowed or self._selection_actions):
             return
         record = self._selected_record()
         if record is None:
@@ -530,12 +551,234 @@ class TideApp(App[None]):
         self._update_mass_update_controls()
 
     def _update_mass_update_controls(self) -> None:
+        count = len(self._marked)
+        selection_button = self._browse_widget("#selection-action", Button)
+        if selection_button is not None:
+            # An 80-column toolbar has no room for it beside Quit; there it
+            # is the `a` key alone, as the narrow layout already drops the
+            # view, filter and sort selects.
+            selection_button.display = bool(
+                self._selection_actions
+            ) and not self.screen.has_class("compact-terminal")
+            selection_button.label = self._selection_button_label(count)
+            selection_button.disabled = not count
         button = self._browse_widget("#mass-update", Button)
         if button is None:
             return
-        count = len(self._marked)
         button.label = f"Mass update ({count})" if count else "Mass update"
         button.disabled = not count
+
+    def _selection_label(self, action_name: str) -> str:
+        action = self.entity.actions[action_name]
+        return str(action.get("label") or humanize(action_name))
+
+    def _selection_button_label(self, count: int) -> str:
+        label = (
+            self._selection_label(self._selection_actions[0])
+            if len(self._selection_actions) == 1
+            else "Actions"
+        )
+        return f"{label} ({count})" if count else label
+
+    def action_run_selection(self) -> None:
+        if not self._selection_actions or not self._marked:
+            return
+        if len(self._selection_actions) == 1:
+            self.run_selection_action(self._selection_actions[0])
+            return
+
+        def chosen(action_name: str | None) -> None:
+            if action_name is not None:
+                self.run_selection_action(action_name)
+
+        self.push_screen(
+            SelectionActionChooser(
+                len(self._marked),
+                [
+                    (action_name, self._selection_label(action_name))
+                    for action_name in self._selection_actions
+                ],
+            ),
+            chosen,
+        )
+
+    def run_selection_action(self, action_name: str) -> None:
+        """Ask once, then run one action on every marked row (ruled "S1 A").
+
+        The dialog always opens: it names how many rows the action will
+        run on, asks the declared question, and collects the parameters
+        when one is required -- once, for the whole set.
+        """
+
+        if action_name not in self._selection_actions or not self._marked:
+            return
+        action = self.entity.actions[action_name]
+        label = self._selection_label(action_name)
+        declared = action.get("parameters") or {}
+        asks = any(
+            definition.get("required") and definition.get("default") is None
+            for definition in declared.values()
+        )
+        count = len(self._marked)
+        rows = "one marked record" if count == 1 else f"{count} marked records"
+
+        def proceed(payload: dict[str, Any] | None) -> None:
+            if payload is not None:
+                self._execute_selection_action(action_name, payload)
+
+        self.push_screen(
+            ParametersScreen(
+                label,
+                declared if asks else {},
+                confirm_label=f"{label} {count}",
+                question=" ".join(
+                    part
+                    for part in (
+                        str(action.get("confirm") or ""),
+                        f"Runs on {rows}; each answers for itself.",
+                    )
+                    if part
+                ),
+            ),
+            proceed,
+        )
+
+    def _execute_selection_action(
+        self,
+        action_name: str,
+        payload: dict[str, Any],
+    ) -> None:
+        targets = self._mass_targets()
+        if not targets:
+            self.notify("No marked rows are loaded.", severity="warning")
+            return
+        label = self._selection_label(action_name)
+        result = self._run_selection_action(action_name, payload, targets)
+        if result is None:
+            return
+        warning_rows = _warning_only_refusals(result)
+        warning_ids = {id(outcome) for outcome in warning_rows}
+        settled_refused: list[MassUpdateRowOutcome | ActionRowOutcome] = [
+            outcome
+            for outcome in result.outcomes
+            if outcome.status == "refused" and id(outcome) not in warning_ids
+        ]
+        if not warning_rows:
+            self._report_selection_action(
+                label, result.executed, len(targets), settled_refused
+            )
+            return
+        rules = frozenset(
+            issue.rule
+            for outcome in warning_rows
+            for issue in outcome.issues
+            if issue.severity == "warning"
+        )
+
+        def confirmed(run_anyway: bool | None) -> None:
+            if not run_anyway:
+                self._report_selection_action(
+                    label,
+                    result.executed,
+                    len(targets),
+                    settled_refused
+                    + [
+                        ActionRowOutcome(
+                            identity=outcome.identity,
+                            status="refused",
+                            code="validation_failed",
+                            message="warnings were not acknowledged",
+                            issues=outcome.issues,
+                        )
+                        for outcome in warning_rows
+                    ],
+                )
+                return
+            # A new request with a fresh key: a key spent on a refusal
+            # cannot run those rows again.
+            second = self._run_selection_action(
+                action_name,
+                payload,
+                self._mass_targets({outcome.identity for outcome in warning_rows}),
+                acknowledged=rules,
+            )
+            if second is None:
+                return
+            self._report_selection_action(
+                label,
+                result.executed + second.executed,
+                len(targets),
+                settled_refused
+                + [
+                    outcome
+                    for outcome in second.outcomes
+                    if outcome.status == "refused"
+                ],
+            )
+
+        self.push_screen(
+            WarningsScreen(
+                _distinct_messages(warning_rows), confirm_label="Run anyway"
+            ),
+            confirmed,
+        )
+
+    def _run_selection_action(
+        self,
+        action_name: str,
+        payload: dict[str, Any],
+        targets: list[MassUpdateTarget],
+        acknowledged: frozenset[str] = frozenset(),
+    ) -> ActionSelectionResult | None:
+        action = self.entity.actions[action_name]
+        try:
+            return self.actions.execute_selection(
+                self.entity.name,
+                action_name,
+                targets,
+                payload,
+                self.context,
+                idempotency_key=(
+                    f"tui:{uuid4()}" if action.get("idempotent") else None
+                ),
+                acknowledged_warnings=acknowledged,
+            )
+        except (ActionSelectionError, TideRuntimeError) as error:
+            self.notify(str(error), severity="error")
+        return None
+
+    def _report_selection_action(
+        self,
+        label: str,
+        executed: int,
+        total: int,
+        refusals: list[MassUpdateRowOutcome | ActionRowOutcome],
+    ) -> None:
+        labels = {
+            str(record[_primary_key(self.entity)]): _display_record(
+                self.entity, record
+            )
+            for record in self._current_records
+        }
+        self.action_reload()
+        headline = f"{label} ran on {executed} of {total} records"
+        if refusals:
+            self.push_screen(
+                MassUpdateReportScreen(
+                    executed,
+                    total,
+                    [
+                        (
+                            labels.get(str(outcome.identity), str(outcome.identity)),
+                            outcome.message or outcome.code or "refused",
+                        )
+                        for outcome in refusals
+                    ],
+                    headline=headline,
+                )
+            )
+        else:
+            self.notify(f"{headline}.", severity="information")
 
     def action_mass_update(self) -> None:
         if not self._mass_update_allowed or not self._marked:
@@ -1032,6 +1275,14 @@ class TideApp(App[None]):
                 self.context,
             )
             and mass_assignable_fields(self.entity)
+        )
+        # The declaration is the one place that offers an action over a
+        # selection; the person's own grant decides whether they see it.
+        self._selection_actions = tuple(
+            action_name
+            for action_name, action in self.entity.actions.items()
+            if action.get("selection", "single") == "multiple"
+            and self.records.security.can_execute_action(action, self.context)
         )
         settings = view.data.get("settings", {})
         browse_actions = tuple(str(action) for action in settings.get("actions", ()))
@@ -1595,7 +1846,9 @@ _record_label = record_label
 _display_record = record_display
 
 
-def _warning_only_refusals(result: MassUpdateResult) -> list[MassUpdateRowOutcome]:
+def _warning_only_refusals(
+    result: MassUpdateResult | ActionSelectionResult,
+) -> list[MassUpdateRowOutcome | ActionRowOutcome]:
     """The refusals a person may wave through: warnings and nothing else."""
 
     return [
@@ -1608,7 +1861,9 @@ def _warning_only_refusals(result: MassUpdateResult) -> list[MassUpdateRowOutcom
     ]
 
 
-def _distinct_messages(outcomes: list[MassUpdateRowOutcome]) -> list[str]:
+def _distinct_messages(
+    outcomes: list[MassUpdateRowOutcome | ActionRowOutcome],
+) -> list[str]:
     """Each warning said once, however many rows it fired on."""
 
     seen: list[str] = []

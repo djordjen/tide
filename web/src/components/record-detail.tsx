@@ -39,7 +39,7 @@ import {
 } from "@/components/record-detail-sections"
 import {
   ActionParametersForm,
-  actionOpensDialog,
+  actionAsksFirst,
 } from "@/components/parameters"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -1850,7 +1850,7 @@ export function RecordDetail({
                       : `Run ${action.label}`
                 }
                 onClick={
-                  actionOpensDialog(action)
+                  actionAsksFirst(action)
                     ? undefined
                     : () => runAction(action, {})
                 }
@@ -1863,11 +1863,12 @@ export function RecordDetail({
                 {action.label}
               </Button>
             )
-            if (!actionOpensDialog(action)) {
+            if (!actionAsksFirst(action)) {
               return button
             }
-            // A required parameter is a question: the button opens the
-            // form, and running it from there executes with the answers.
+            // A required parameter is a question, and so is a declared
+            // confirmation: the button opens the form, and running it from
+            // there executes with the answers.
             return (
               <Popover
                 key={action.name}
@@ -1881,6 +1882,11 @@ export function RecordDetail({
                   <div className="mb-2 text-sm font-medium">
                     {action.label}
                   </div>
+                  {action.confirm ? (
+                    <p className="mb-3 text-sm text-muted-foreground">
+                      {action.confirm}
+                    </p>
+                  ) : null}
                   <ActionParametersForm
                     action={action}
                     onRun={(parameters) => {

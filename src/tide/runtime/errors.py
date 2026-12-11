@@ -112,6 +112,16 @@ class MassAssignmentError(ValueError):
     """
 
 
+class ActionSelectionError(ValueError):
+    """A request to run an action over a selection that the declaration refuses.
+
+    Declaration-level, like `MassAssignmentError`: an action not offered over
+    a selection, no rows, or more rows than one request may name. It refuses
+    the whole request before any row runs; what one row refuses is that
+    row's outcome, never an exception.
+    """
+
+
 class InvalidQueryCursor(TideRuntimeError):
     code = "invalid_query_cursor"
 

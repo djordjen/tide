@@ -317,6 +317,34 @@ class TideMassUpdateResult(BaseModel):
     refused: int
 
 
+class TideActionSelectionOutcome(BaseModel):
+    """One selected row's answer: executed, or refused with the one-record reason."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    identity: int | str
+    status: Literal["executed", "refused"]
+    code: str | None = None
+    message: str | None = None
+    issues: tuple[TideApiValidationIssue, ...] = ()
+    notices: tuple[TideApiValidationIssue, ...] = ()
+    version: int | None = None
+
+
+class TideActionSelectionResult(BaseModel):
+    """Per-row outcomes in request order, with the counts already summed.
+
+    Always a 200, like a mass update's report: each row is its own
+    execution, so a refusal is an outcome rather than an error.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    outcomes: tuple[TideActionSelectionOutcome, ...]
+    executed: int
+    refused: int
+
+
 class TideChangeInput(BaseModel):
     """One field of a record being edited has changed: what else does?
 
@@ -887,6 +915,8 @@ class TidePresentationFormAction(BaseModel):
     # them all there; an optional-only action stays one click, its
     # parameters a programmatic door.
     parameters: tuple[TideParameter, ...] = ()
+    confirm: str | None = None
+    """The question a form asks before it runs the action, as declared."""
 
 
 class TideFormPresentation(BaseModel):
@@ -960,6 +990,28 @@ class TideBrowseMassUpdate(BaseModel):
     limit: int = Field(ge=1)
 
 
+class TideBrowseSelectionAction(BaseModel):
+    """An action this principal may run over a selection of this browse's rows.
+
+    Everything a client needs to ask and to call, like the mass-update door:
+    the path, the version field whose values the rows already carry
+    (explicit ``null`` when the entity declares none), the bound, the
+    declared parameters it asks once for the set, and the question it asks
+    first.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    path: str = Field(pattern=r"^/")
+    idempotent: bool = False
+    confirm: str | None = None
+    parameters: tuple[TideParameter, ...] = ()
+    version_field: str | None = None
+    limit: int = Field(ge=1)
+
+
 class TideBrowsePresentation(BaseModel):
     """One capability-filtered browse contract for remote renderers."""
 
@@ -1011,6 +1063,7 @@ class TideBrowsePresentation(BaseModel):
     operations: tuple[TideOperation, ...] = ()
     detail_view: str | None = None
     mass_update: TideBrowseMassUpdate | None = None
+    selection_actions: tuple[TideBrowseSelectionAction, ...] = ()
 
 
 class TideViewStateColumn(BaseModel):

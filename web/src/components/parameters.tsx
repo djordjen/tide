@@ -55,6 +55,13 @@ export function actionOpensDialog(
   return (action.parameters ?? []).some((parameter) => parameter.required)
 }
 
+// A declared question is asked before the action runs, so it opens the
+// same form -- with the parameters when it has required ones, alone when
+// it has none.
+export function actionAsksFirst(action: TidePresentationFormAction): boolean {
+  return actionOpensDialog(action) || Boolean(action.confirm)
+}
+
 function collectValues(
   parameters: readonly TideParameter[],
   draft: Record<string, string>,
@@ -72,9 +79,13 @@ function collectValues(
 export function ActionParametersForm({
   action,
   onRun,
+  submitLabel,
+  disabled = false,
 }: {
   action: TidePresentationFormAction
   onRun: (parameters: Record<string, string>) => void
+  submitLabel?: string
+  disabled?: boolean
 }) {
   const [draft, setDraft] = useState<Record<string, string>>({})
   const declared = action.parameters ?? []
@@ -120,8 +131,8 @@ export function ActionParametersForm({
         </label>
       ))}
       <div className="flex justify-end">
-        <Button size="sm" type="submit" disabled={!ready}>
-          {action.label}
+        <Button size="sm" type="submit" disabled={!ready || disabled}>
+          {submitLabel ?? action.label}
         </Button>
       </div>
     </form>

@@ -880,13 +880,16 @@ class RecordEditScreen(Screen[Any]):
         if not buttons or buttons[0].disabled:
             return
         declared = self.entity.actions[action_name].get("parameters") or {}
+        question = self.entity.actions[action_name].get("confirm")
         # A required parameter opens the dialog and the dialog offers every
         # declared one; an optional-only action stays one click, its
-        # parameters a programmatic door. Same rule as the Web renderer.
-        if any(
+        # parameters a programmatic door. A declared question opens it too,
+        # alone when nothing is required. Same rule as the Web renderer.
+        asks = any(
             definition.get("required") and definition.get("default") is None
             for definition in declared.values()
-        ):
+        )
+        if asks or question:
             label = (
                 self.entity.actions[action_name].get("label") or action_name
             )
@@ -896,7 +899,12 @@ class RecordEditScreen(Screen[Any]):
                     self._run_record_action(action_name, payload)
 
             self.app.push_screen(
-                ParametersScreen(label, declared, confirm_label=label),
+                ParametersScreen(
+                    label,
+                    declared if asks else {},
+                    confirm_label=label,
+                    question=question,
+                ),
                 proceed,
             )
             return

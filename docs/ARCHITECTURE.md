@@ -195,9 +195,11 @@ REST, and MCP.
 ## Actions
 
 CRUD commands and domain operations share a first-class action model. An
-action can define visibility, enabled state, required selection, permissions,
-confirmation, input schema, handler, audit behavior, and presentations such as
-buttons, menu entries, shortcuts, REST routes, and MCP tools.
+action can define visibility, enabled state, whether it is also offered over a
+selection of rows (`selection: multiple`, run per row and answered per row),
+permissions, a confirmation question (`confirm:`), input schema, handler, audit
+behavior, and presentations such as buttons, menu entries, shortcuts, REST
+routes, and MCP tools.
 
 The runtime rechecks action conditions and permissions during execution. A
 disabled UI control is never the enforcement boundary.

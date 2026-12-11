@@ -731,6 +731,28 @@ string and typed spellings of one request replay as one request. Reusing a key
 for a different request or retrying an uncertain failed execution fails closed
 through `ActionService`.
 
+An action declaring `selection: multiple` also gets
+`POST /api/v1/{resource}/_actions/{name}`, which runs it on a selection:
+the body is `{targets, parameters}` — up to 1,000 `{identity, version}`
+targets spelled as on `_mass-update`, and the declared parameters once for
+every row. The answer is always `200` with per-row outcomes in request
+order — `executed` with the stored version and any notices, or `refused`
+with the one-record code (`action_disabled` for a row its `enabled_when`
+excludes, `stale_version`, `version_precondition_required`,
+`validation_failed` with issues, `not_found`, `invalid_identity`). What is
+wrong with the request itself refuses the whole call before any row runs:
+the person's permission (`403`), a parameter that does not type (`422`),
+no rows or too many. An idempotent action still requires
+`Idempotency-Key`, one for the request: each row's own key is derived from
+it and the row's identity, so retrying a request whose answer was lost
+answers the rows that already ran from the record of them and runs the
+rest. A row refused by warnings is re-run as a new request with a fresh
+key. The browse manifest lists these actions as `selection_actions`
+(`name`, `label`, `path`, `idempotent`, `confirm`, `parameters`,
+`version_field`, `limit`) where this principal may run them; a form action
+carries its `confirm` question too. There is no MCP tool for the
+selection: an agent calls the one-record tool per row.
+
 A saved view may carry `conditions` — `{field, operator, value}` triples
 for ranges and contains — beside its `value_filters` membership map. The
 operator set is the query contract's own closed list; condition fields
