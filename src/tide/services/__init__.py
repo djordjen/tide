@@ -34,10 +34,14 @@ from tide.services.records import (
     MutationSource,
     QuerySpec,
     RecordsService,
+    SaveEvent,
+    SaveHook,
     SortField,
 )
 
 __all__ = [
+    "SaveEvent",
+    "SaveHook",
     "ActionOutcome",
     "ActionService",
     "ActionAuditEvent",

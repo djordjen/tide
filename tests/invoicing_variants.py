@@ -11,6 +11,9 @@ from collections.abc import Iterable
 from pathlib import Path
 import shutil
 
+from tide.runtime import load_application_module
+from tide.services import ActionService, RecordsService
+
 INVOICING = Path(__file__).parents[1] / "applications" / "invoicing"
 
 Rewrite = tuple[str, str, str]
@@ -41,6 +44,22 @@ def rewritten_project(tmp_path: Path, rewrites: Iterable[Rewrite]) -> Path:
         )
         path.write_text(source.replace(anchor, replacement), encoding="utf-8")
     return project
+
+
+def with_runtime(records: RecordsService) -> RecordsService:
+    """Register what the project's own ``runtime.py`` registers.
+
+    A test that builds its own service and saves an invoice needs the save
+    hook every invoice save calls, so it runs the application's own
+    registration rather than a copy of it. From the project the model was
+    compiled from -- a variant runs its own copy -- and without the startup
+    check, so a variant may declare what its test registers itself; a
+    test's own registrations, made after this, win.
+    """
+
+    module = load_application_module(records.model.project_root / "runtime.py")
+    module.configure_runtime(records, ActionService(records.model, records))
+    return records
 
 
 def line_rules_project(tmp_path: Path) -> Path:

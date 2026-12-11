@@ -21,7 +21,7 @@ import httpx
 import pytest
 from sqlalchemy import event
 
-from invoicing_variants import rewritten_project
+from invoicing_variants import rewritten_project, with_runtime
 from tide import compile_project
 from tide.api.client import TideApiClient
 from tide.api.remote import RemoteRecordsService
@@ -70,7 +70,7 @@ def runtime(adapter: str, model: ApplicationModel) -> tuple[Repository, RecordsS
         repository = sql
     seed_demo_data(model, repository)
     repository.seed("crm.Customer", [dict(NO_INVOICES)])
-    return repository, RecordsService(model, repository)
+    return repository, with_runtime(RecordsService(model, repository))
 
 
 @pytest.fixture

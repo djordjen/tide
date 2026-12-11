@@ -19,6 +19,10 @@ def configure_runtime(records: RecordsService, actions: ActionService) -> None:
             values["invoice_date"],
         ),
     )
+    records.register_save_hook(
+        "actions.number_invoice_lines",
+        lambda event: invoicing_actions.number_invoice_lines(event.record),
+    )
     actions.register(
         "actions.post_invoice",
         lambda record, context, payload: invoicing_actions.post_invoice(

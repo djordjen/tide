@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from invoicing_variants import with_runtime
 from sqlalchemy import inspect
 
 from tide import compile_project
@@ -764,7 +765,7 @@ def _memory_runtime() -> tuple[Any, InMemoryRepository, RecordsService]:
 
 
 def _records(model: Any, repository: Any) -> RecordsService:
-    records = RecordsService(model, repository)
+    records = with_runtime(RecordsService(model, repository))
     records.register_generator(
         "actions.allocate_invoice_number",
         lambda values, _context, repo: invoicing_actions.allocate_invoice_number(

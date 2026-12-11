@@ -1822,7 +1822,56 @@ def _validate_entities(
                 entity, entities, rule, ("on_change", rule_index), document, diagnostics
             )
 
+        if entity.on_save:
+            _validate_save_hook(entity, entities, project_root, document, diagnostics)
+
     _validate_computed_cycles(entities, documents, dependencies, diagnostics)
+
+
+def _validate_save_hook(
+    entity: EntitySource,
+    entities: Mapping[str, EntitySource],
+    project_root: Path,
+    document: SourceDocument,
+    diagnostics: list[Diagnostic],
+) -> None:
+    """A save hook names a function in the project, on a record saved alone.
+
+    A line is saved inside its owner's save, never through its own: a
+    hook on the line's entity would run for some saves of the same line
+    and not others. The owner's hook is handed its lines to change.
+    """
+
+    reference = str(entity.on_save)
+    if not IDENTIFIER.fullmatch(reference):
+        _add(
+            diagnostics,
+            "TIDE220",
+            "a save hook must be a qualified dotted name",
+            document,
+            ("on_save",),
+        )
+    else:
+        _validate_handler_reference(
+            reference, project_root, document, ("on_save",), diagnostics
+        )
+    owners = sorted(
+        owner.entity
+        for owner in entities.values()
+        for field in owner.fields.values()
+        if field.type == "collection"
+        and field.target == entity.entity
+        and field.cascade
+    )
+    if owners:
+        _add(
+            diagnostics,
+            "TIDE312",
+            f"{entity.entity} is saved with its owner's record ({owners[0]});"
+            " declare the hook on the owner, which may change its lines",
+            document,
+            ("on_save",),
+        )
 
 
 def _validate_change_rule(

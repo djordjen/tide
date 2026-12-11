@@ -1388,6 +1388,18 @@
       "title": "On Change",
       "type": "array"
     },
+    "on_save": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "On Save"
+    },
     "appearance": {
       "default": [],
       "items": {

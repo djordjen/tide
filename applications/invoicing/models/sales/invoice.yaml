@@ -145,6 +145,11 @@ fields:
       materialization: stored
     audit: values
 
+# The application's own code, run by every save of an invoice once its change
+# rules have: a draft's lines are numbered 1, 2, 3 in their order, so a removed
+# line leaves no gap. It may change the invoice and its lines, nothing else.
+on_save: actions.number_invoice_lines
+
 # What a record says about itself on sight, before anyone opens it. Nothing
 # here authorizes or refuses: `immutable_when` locks a field and permissions
 # hide one. The first matching rule owns a target, so order is the precedence.

@@ -204,17 +204,23 @@ disabled UI control is never the enforcement boundary.
 
 ## Lifecycle and extension model
 
-The initial lifecycle distinguishes:
+A save runs the same steps whichever door it comes through -- a form, REST,
+MCP, a mass update, an action:
 
-- parsing and field validation;
-- object validation;
-- action preconditions;
-- `before_commit` behavior inside the transaction;
-- `after_commit` behavior after durable success.
+- the caller's edits, checked against their grants and the locks, and typed;
+- the entity's change rules (`on_change`), whose writes are checked the same
+  way;
+- the entity's save hook (`on_save`), the application's Python, handed the
+  record and its own lines and nothing that writes elsewhere; its writes are
+  checked with an action's reach;
+- what is required, generated numbers, stored calculations, validations and
+  uniqueness;
+- the write and its audit entry, in one transaction.
 
-External side effects must not run in an `after_save` hook before a transaction
-has committed. Applications that need reliable integration events may later
-use an outbox adapter.
+An action's precondition and handler run before these, on the record the save
+then takes up. Nothing runs after the write, so no external side effect can
+happen before the transaction has committed; applications that need reliable
+integration events may later use an outbox adapter.
 
 Pure validation remains synchronous where possible. Actions and I/O-dependent
 handlers may be asynchronous.

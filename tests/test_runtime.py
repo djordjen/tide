@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from invoicing_variants import with_runtime
 
 from tide import compile_project
 from tide.compiler.normalized import deep_thaw, immutable_mapping
@@ -71,7 +72,7 @@ def runtime(request: pytest.FixtureRequest):
         [{"id": 1, "code": "CONS", "name": "Consulting", "unit_price": Decimal("4.20"), "active": True}],
     )
     security = SecurityEngine(model)
-    records = RecordsService(model, repository, security)
+    records = with_runtime(RecordsService(model, repository, security))
     records.register_generator(
         "actions.allocate_invoice_number",
         lambda values, context, repo: invoicing_actions.allocate_invoice_number(

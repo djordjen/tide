@@ -46,6 +46,32 @@ def post_invoice(
     return invoice
 
 
+def number_invoice_lines(invoice: MutableMapping[str, Any]) -> None:
+    """Number a draft's lines 1, 2, 3 in the order their numbers put them.
+
+    A removed line leaves no gap, and two lines given the same number keep
+    the order they were entered in. A posted or cancelled invoice keeps the
+    numbers it was issued with.
+    """
+
+    if invoice.get("status") != "draft":
+        return
+    lines = invoice.get("lines")
+    if not isinstance(lines, list):
+        return
+    ordered = sorted(
+        enumerate(lines),
+        key=lambda pair: (
+            pair[1].get("line_number") is None,
+            pair[1].get("line_number") or 0,
+            pair[0],
+        ),
+    )
+    for number, (_, line) in enumerate(ordered, start=1):
+        if line.get("line_number") != number:
+            line["line_number"] = number
+
+
 def void_invoice(
     invoice: MutableMapping[str, Any],
     *,

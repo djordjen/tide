@@ -529,6 +529,57 @@ A rule is set off by a field the save stores, never a calculated field or a
 collection, and sets a field a person could change -- not one that sets it
 off (`TIDE311`); each expression has its field's type (`TIDE307`).
 
+## Save hook
+
+What no declaration says is ordinary Python: an entity may name one function
+that every save of it calls -- XAF's `OnSaving`:
+
+```yaml
+on_save: actions.number_invoice_lines
+```
+
+The application's `runtime.py` registers it, as it registers an action's
+handler, and the server refuses to start while a declared hook is not
+registered:
+
+```python
+records.register_save_hook(
+    "actions.number_invoice_lines",
+    lambda event: invoicing_actions.number_invoice_lines(event.record),
+)
+```
+
+The function is handed a `SaveEvent`. `event.record` is the record as the
+save holds it -- typed, its change rules run, its own lines in it -- and the
+hook changes it in place: invoicing numbers a draft's lines 1, 2, 3, so a
+removed line leaves no gap. `event.stored` is the record as stored, its lines
+included, and `None` for a record not stored yet (`event.is_new`);
+`event.context` says who is saving and through which channel; and
+`event.read(entity, identity)` answers another record's own fields as stored,
+nothing withheld, as a rule reads what it walks to -- `None` when there is no
+such record.
+
+The hook may change its record and its own lines, and nothing else: nothing
+it is handed writes. Its lines are the ones the person saving may see: a line
+a row policy hides from them is neither handed to the hook nor touched. It runs whichever door the save comes through -- a form,
+REST, MCP, a mass update, an action -- after the change rules and before
+anything is asked of the result, so what it writes is typed, checked and
+validated as the rest of the save is, a line it adds starts with what any new
+line does, and a required field may be left for it to fill. The rules do not
+run again over what it changed: it has the last word, and sets what follows
+from its own changes. It writes as an action does -- a field only the
+application writes (`write: action_only`) included -- but never past the
+person's own grants, a lock, a system-owned field or the key; a write it may
+not make refuses the save and says which. An exception it raises fails the
+save and nothing is stored; a rule that refuses a save belongs in
+`validations:`, where every form can say why. Asking while editing
+(`POST /_tide/on-change`) never runs it.
+
+A line is saved inside its owner's save, so a line entity declares no hook of
+its own (`TIDE312`): the owner's hook is handed its lines. The name is a
+qualified function in the project, checked as an action's `execute:` is
+(`TIDE220`, `TIDE223`-`TIDE225`).
+
 ## Computed fields
 
 Computed fields are part of the domain model and use the shared expression

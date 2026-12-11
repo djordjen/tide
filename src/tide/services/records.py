@@ -117,6 +117,34 @@ class MutationSource(StrEnum):
 
 
 Generator = Callable[[dict[str, Any], RequestContext, Repository], Any]
+
+
+@dataclass(frozen=True, slots=True)
+class SaveEvent:
+    """What an entity's save hook is handed (``on_save:``; XAF's OnSaving).
+
+    ``record`` is the record as the save holds it -- typed, with the change
+    rules run and its own lines in it -- and is changed in place: what the
+    hook leaves there is what the save goes on with, checked as the
+    person's own edit is. ``stored`` is the record as stored, its lines
+    included; None for a record not stored yet. ``read`` answers another
+    record's own fields as stored, nothing withheld, as a rule reads what
+    it walks to; None when there is no such record. Nothing here writes:
+    the hook changes its record and its own lines, and nothing else.
+    """
+
+    entity: str
+    record: dict[str, Any]
+    stored: Mapping[str, Any] | None
+    context: RequestContext
+    read: Callable[[str, Any], dict[str, Any] | None]
+
+    @property
+    def is_new(self) -> bool:
+        return self.stored is None
+
+
+SaveHook = Callable[[SaveEvent], None]
 # The rows a row policy's check walked to, by (entity, identity, the
 # entities being judged when it was read -- None when read as stored).
 PolicyRowCache = dict[tuple[str, Any, frozenset[str] | None], dict[str, Any]]
@@ -245,6 +273,7 @@ class RecordsService:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._event_id_factory = event_id_factory or (lambda: str(uuid4()))
         self._generators: dict[str, Generator] = {}
+        self._save_hooks: dict[str, SaveHook] = {}
         self.attachments = attachments
 
     def register_generator(self, reference: str, generator: Generator) -> None:
@@ -255,6 +284,17 @@ class RecordsService:
         """Return the references an application runtime hook has registered."""
 
         return frozenset(self._generators)
+
+    def register_save_hook(self, reference: str, hook: SaveHook) -> None:
+        """Register the function an entity's ``on_save:`` names."""
+
+        self._save_hooks[reference] = hook
+
+    @property
+    def registered_save_hooks(self) -> frozenset[str]:
+        """Return the save hooks an application runtime hook has registered."""
+
+        return frozenset(self._save_hooks)
 
     def create(
         self,
@@ -561,13 +601,83 @@ class RecordsService:
                 )
         if values == before:
             return
+        # Only what the rules changed is asked about: before them, the
+        # person's own edits were.
+        self._enforce_derived_changes(
+            entity, session, before, values, context, source, original
+        )
+
+    def _apply_save_hook(
+        self,
+        entity: NormalizedEntity,
+        session: RecordSession,
+        values: dict[str, Any],
+        context: RequestContext,
+        original: Mapping[str, Any],
+    ) -> list[ValidationIssue]:
+        """Hand the record to the entity's save hook, and check what it did.
+
+        Run after the change rules, which do not run again over what it
+        changes: the hook has the last word, and sets what follows from
+        its own changes. What it wrote is held to what an action may write
+        -- a field only the application writes included, never past the
+        person's grants, a lock, a system-owned field or the key -- and a
+        line it added starts as any new line does. What it wrote is then
+        typed and its lines' membership asked again, as the caller's were.
+        """
+
+        reference = entity.metadata.get("on_save")
+        if not reference:
+            return []
+        hook = self._save_hooks.get(str(reference))
+        if hook is None:
+            raise RuntimeError(f"no save hook registered for {reference}")
+        before = deepcopy(values)
+        hook(
+            SaveEvent(
+                entity=entity.name,
+                record=values,
+                stored=None if session.is_new else deepcopy(session.original),
+                context=context,
+                read=self._read_as_stored,
+            )
+        )
+        if values == before:
+            return []
+        self._enforce_derived_changes(
+            entity, session, before, values, context, MutationSource.ACTION, original
+        )
+        self._fill_new_lines(entity, session, values, context)
+        # Before anything is worked out from it: a calculated field reading
+        # a mistyped value would be refused too, for the hook's mistake.
+        return [
+            *self._coerce_values(entity.name, values),
+            *self._collection_membership_issues(entity, session, values),
+        ]
+
+    def _read_as_stored(self, entity_name: str, identity: Any) -> dict[str, Any] | None:
+        self.model.entity(entity_name)
+        row = self.repository.get_many(entity_name, (identity,)).get(identity)
+        return None if row is None else deepcopy(row)
+
+    def _enforce_derived_changes(
+        self,
+        entity: NormalizedEntity,
+        session: RecordSession,
+        before: dict[str, Any],
+        values: dict[str, Any],
+        context: RequestContext,
+        source: MutationSource,
+        original: Mapping[str, Any],
+    ) -> None:
+        """Hold what the save itself wrote, since ``before``, to ``source``'s
+        write rules, as the person's own edits were held before it."""
+
         collections = {
             name
             for name, field in entity.fields.items()
             if field.metadata["type"] == "collection"
         }
-        # Only what the rules changed is asked about: before them, the
-        # person's own edits were.
         self._enforce_changes(
             entity,
             replace(
@@ -2218,8 +2328,11 @@ class RecordsService:
         ]
         if not input_issues:
             # Over the typed values, before what is required is asked: a
-            # rule may be what fills it.
+            # rule, or the hook, may be what fills it.
             self._apply_change_rules(entity, session, values, context, source, original)
+            input_issues.extend(
+                self._apply_save_hook(entity, session, values, context, original)
+            )
         input_issues.extend(self._missing_required_inputs(entity, values))
         if input_issues:
             raise ValidationFailed(input_issues)

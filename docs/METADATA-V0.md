@@ -116,6 +116,9 @@ The v0.1 compiler checks:
   person could change that does not set the rule off (`TIDE311`), with an
   expression of that field's type (`TIDE307`) that reads no associated
   collection (`TIDE309`);
+- a save hook (`on_save`) names a qualified function in the project
+  (`TIDE220`, `TIDE223`-`TIDE225`) on an entity saved on its own: a line,
+  saved inside its owner's save, declares none (`TIDE312`);
 - a remote file field: `key` names stored text fields of the same entity,
   `size` a stored whole number, `filename` a text field (`TIDE298`), and it
   declares nothing an upload would read (`TIDE299`);
@@ -314,7 +317,7 @@ source locations are compatibility-sensitive. The current ranges are:
 | `TIDE001-012` | file, YAML, and project discovery |
 | `TIDE100-103` | typed source-schema validation |
 | `TIDE200-269` | model, view, preset, report, handler, and security resolution |
-| `TIDE300-308` | expression parsing, safety, and typing |
+| `TIDE300-312` | expression parsing, safety, and typing; what reads and writes at the save |
 
 Diagnostics carry a severity. Errors fail compilation; warnings do not. A
 successful `tide model validate` prints warnings and includes them in the

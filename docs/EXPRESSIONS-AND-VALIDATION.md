@@ -194,6 +194,7 @@ validation rule and an appearance rule may use them freely.
 | `LocalDateTimeToday()`, `Today()` | `today()` |
 | `DateTime.Now`, `CurrentUserName()` in `AfterConstruction` | `now()`, `$principal` in a [default](APPLICATION-MODEL.md#defaults) |
 | `OnChanged(nameof(X))` setting other properties | a [change rule](APPLICATION-MODEL.md#change-rules): `on_change: [{when: [x], set: {...}}]` |
+| `OnSaving()` changing the object and its aggregated children | a [save hook](APPLICATION-MODEL.md#save-hook): `on_save: module.function`, registered in `runtime.py` |
 | `LocalDateTimeThisWeek()` | `start_of_week(today())` |
 | `LocalDateTimeLastWeek()` | `add_days(start_of_week(today()), -7)` |
 | `DateDiffYear(a, b)` | `year(b) - year(a)` (XPO counts year boundaries too) |

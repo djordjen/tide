@@ -137,15 +137,22 @@ def verify_runtime_registrations(
         for field in entity.fields.values()
         if field.metadata.get("generated_by")
     }
+    saving = {
+        str(entity.metadata["on_save"])
+        for entity in model.entities.values()
+        if entity.metadata.get("on_save")
+    }
     missing = sorted(
         (required - actions.registered_handlers)
         | (generated - records.registered_generators)
+        | (saving - records.registered_save_hooks)
     )
     if not missing:
         return
     unused = sorted(
         (actions.registered_handlers - required)
         | (records.registered_generators - generated)
+        | (records.registered_save_hooks - saving)
     )
     detail = (
         f"; registered but unreferenced: {', '.join(unused)}" if unused else ""

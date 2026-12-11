@@ -22,7 +22,7 @@ import httpx
 import pytest
 from sqlalchemy import event, update
 
-from invoicing_variants import rewritten_project
+from invoicing_variants import rewritten_project, with_runtime
 from test_associated_collections_absent import ADAPTERS, TOKEN, clerk, page, runtime
 from tide import compile_project
 from tide.calculated import AssociatedRows
@@ -258,7 +258,7 @@ def test_rest_names_no_writable_field_on_a_row_the_update_policy_refuses(
     )
     app = build_fastapi_app(
         model,
-        RecordsService(model, repository),
+        with_runtime(RecordsService(model, repository)),
         DevelopmentTokenAuthenticator(
             TOKEN, Principal("api:test", roles=frozenset({"sales_clerk"}))
         ),

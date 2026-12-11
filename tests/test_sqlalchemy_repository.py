@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from invoicing_variants import with_runtime
 from sqlalchemy import create_engine, event, inspect
 from sqlalchemy.pool import StaticPool
 
@@ -201,7 +202,7 @@ def sql_runtime():
             }
         ],
     )
-    records = RecordsService(model, repository)
+    records = with_runtime(RecordsService(model, repository))
     records.register_generator(
         "actions.allocate_invoice_number",
         lambda values, request_context, repo: invoicing_actions.allocate_invoice_number(
@@ -662,7 +663,7 @@ def test_orphan_delete_reaches_only_rows_the_caller_could_see(sql_runtime) -> No
             }
         ],
     )
-    records = RecordsService(secured, repository)
+    records = with_runtime(RecordsService(secured, repository))
 
     session = records.begin_edit("sales.Invoice", 100, context())
     [visible] = session.original["lines"]

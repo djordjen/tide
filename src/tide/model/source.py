@@ -594,6 +594,11 @@ class EntitySource(SourceModel):
     fields: dict[str, FieldSource]
     validations: tuple[ValidationSource, ...] = ()
     on_change: tuple[ChangeRuleSource, ...] = ()
+    on_save: str | None = None
+    """The application's function every save of this entity calls, after
+    the change rules, with the record and its own lines to change (XAF's
+    OnSaving). A qualified name the runtime registers, as an action's
+    `execute:` is."""
     appearance: tuple[AppearanceSource, ...] = ()
     actions: dict[str, ActionSource] = Field(default_factory=dict)
     filters: dict[str, FilterSource] = Field(default_factory=dict)
