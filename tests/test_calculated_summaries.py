@@ -599,3 +599,46 @@ def test_a_grouped_total_of_such_a_field_still_compiles_and_runs(tmp_path: Path)
         ("1", "1"),
         ("2", "1"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("role", "refused"),
+    (
+        ("operator", set()),
+        # The surname and the profit are withheld field by field...
+        ("clerk", {"label", "buyer", "profit"}),
+        # ...and the customer entity as a whole, walked to by three; the
+        # packer holds no permission on the profit either.
+        ("packer", {"label", "buyer", "buyer_home", "profit"}),
+    ),
+)
+def test_the_terminal_offers_a_sort_only_where_the_server_would_answer(
+    tmp_path: Path, role: str, refused: set[str]
+) -> None:
+    from textual.widgets import DataTable
+
+    from textual_support import wait_until
+
+    app = _terminal(tmp_path, role)
+
+    async def offered() -> tuple[str, ...]:
+        async with app.run_test(size=(140, 30)) as pilot:
+            await wait_until(
+                pilot,
+                lambda: app.query_one("#records", DataTable).row_count > 0,
+                description="the first batch",
+            )
+            return tuple(app.sort_fields)
+
+    sorts = asyncio.run(offered())
+
+    columns = ORDER_BROWSE.split("columns: [", 1)[1].split("]", 1)[0]
+    shown = [name.strip() for name in columns.replace("\n", " ").split(",")]
+    assert list(sorts) == [
+        name for name in shown if name != "line_count" and name not in refused
+    ]
+    # Every offer is one the server answers for this reader.
+    for name in sorts:
+        app.records.query_page(
+            "demo.Order", QuerySpec(sort=(SortField(name),), limit=1), _context(role)
+        )

@@ -988,27 +988,20 @@ class TideApp(App[None]):
         self.search_field = browse_search_field(view, self.entity)
         self.named_filters = browse_named_filters(view)
         self.columns = _browse_columns(view, self.entity)
-        self.sort_fields = browse_sortable_fields(self.columns, self.entity)
+        # The filter the manifest applies for the browser: a sort or a
+        # total over a field this principal may not ask about is a
+        # refusal -- one refused total fails the whole page -- and the
+        # columns already render such values as Protected instead.
+        self.sort_fields = tuple(
+            name
+            for name in browse_sortable_fields(self.columns, self.entity)
+            if self._askable(name)
+        )
         declared_summaries = view.data.get("summaries") or {}
-        # The same filter the manifest applies for the browser: a summary
-        # over a field this principal cannot read -- or a calculation
-        # walking into rows it may not read -- is a refusal, and one
-        # refused summary would fail the whole page; the columns already
-        # render such values as Protected instead.
         self.summaries = tuple(
             SummaryRequest(str(name), str(function))
             for name, function in declared_summaries.items()
-            if str(name) in self.columns
-            and self.records.security.can_read_field(
-                self.entity.name,
-                str(name),
-                self.context,
-            )
-            and self.records.calculated_field_readable(
-                self.entity.name,
-                str(name),
-                self.context,
-            )
+            if str(name) in self.columns and self._askable(str(name))
         )
         self._audit_allowed = bool(
             self.audit_history is not None
@@ -1475,6 +1468,19 @@ class TideApp(App[None]):
                 )
         finally:
             self._syncing_query_controls = False
+
+    def _askable(self, field_name: str) -> bool:
+        """Whether this principal may ask a query about ``field_name``.
+
+        The service's own two checks: the field is readable, and a
+        calculation reaches no rows the principal may not read.
+        """
+
+        return self.records.security.can_read_field(
+            self.entity.name, field_name, self.context
+        ) and self.records.calculated_field_readable(
+            self.entity.name, field_name, self.context
+        )
 
     def _update_sort_controls(self) -> None:
         button = self.query_one("#sort-direction", Button)
