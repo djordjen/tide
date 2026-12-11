@@ -605,6 +605,7 @@ def _form_contract(
                 draft_operations=draft_operations if writable else (),
                 writable=writable,
                 tab=section.tab,
+                owner_field=_owner_field_read(field, target, editor_fields),
             )
         )
 
@@ -888,6 +889,24 @@ def _upload_path(
     return f"{base_path.rstrip('/')}/{exposure.path}/_files/{field_name}"
 
 
+def _owner_field_read(
+    collection: NormalizedField,
+    target: NormalizedEntity,
+    editor_fields: Mapping[str, Any],
+) -> str | None:
+    """The line's owner reference, when a line picker reads through it."""
+
+    inverse = collection.metadata.get("inverse")
+    if not inverse:
+        return None
+    reads = any(
+        path.split(".")[0] == inverse
+        for name in editor_fields
+        for path in target.field(name).metadata.get("lookup_this") or ()
+    )
+    return str(inverse) if reads else None
+
+
 def _lookup_contract(
     owner: NormalizedEntity,
     field: NormalizedField,
@@ -1007,6 +1026,7 @@ def _lookup_contract(
             if field.metadata.get("lookup_filter")
             else None
         ),
+        this=tuple(field.metadata.get("lookup_this") or ()) or None,
         target_entity=target.name,
         resource_path=root_path,
         query_path=f"{root_path}/_query",

@@ -196,6 +196,15 @@ export interface TideLookupSource {
 }
 
 /**
+ * The edge as a query sends it: beside it, the values of the record being
+ * edited that the edge's filter reads (`$this`), keyed by the paths the
+ * lookup contract lists under `this`. Omit `this` when it lists none.
+ */
+export interface TideLookupSourceInput extends TideLookupSource {
+  this?: Record<string, unknown>
+}
+
+/**
  * The related edge: one owner's associated rows, named by the owner, the
  * collection and the owner's identity. The server turns it into its own
  * condition and checks the owner as a direct read would, so the body
@@ -229,6 +238,13 @@ export interface TidePresentationLookup {
    * version skew: an older server omits the field entirely.
    */
   source?: TideLookupSource | null
+  /**
+   * Present only when the filter reads the record being edited: the paths
+   * whose values every query beside `source` must hand over as
+   * `lookup_source.this`, each keyed by the path or a prefix of it -- the
+   * server walks the rest. Absent from an older server, which reads none.
+   */
+  this?: string[] | null
 }
 
 export interface TidePresentationFormField
@@ -475,6 +491,12 @@ export interface TidePresentationFormCollection {
    * the browse's neighbours give: an older server never says it.
    */
   source?: "related" | null
+  /**
+   * The line field naming the record it belongs to, present only when a
+   * line's picker reads through it (`$this.course.course_type`): read that
+   * hop on the record being edited and hand it over as `course.course_type`.
+   */
+  owner_field?: string | null
   /** Where a related list asks for its rows; only with `source`. */
   query_path?: string | null
   /** The target's resource, for its distinct values; only with `source`. */
@@ -697,7 +719,7 @@ export interface TideQueryInput {
   cursor: string | null
   summaries?: TideSummaryRequest[]
   /** The reference edge a picker query serves; omit entirely when none. */
-  lookup_source?: TideLookupSource
+  lookup_source?: TideLookupSourceInput
   /** The view's chosen named filter; omit entirely when none. */
   named_filter?: TideNamedFilterRef
   /** The owner whose associated rows these are; omit entirely when none. */

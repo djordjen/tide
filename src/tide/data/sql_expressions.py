@@ -353,6 +353,13 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
         parts = _attribute_parts(node)
         if not parts:
             raise QueryTranslationError("invalid relationship path")
+        if parts[0] == "__tide_parameter_this":
+            # A value of the record a picker chooses for, bound by the
+            # caller like any parameter.
+            key = ".".join(("this", *parts[1:]))
+            if key not in self.parameters:
+                raise QueryTranslationError(f"unknown SQL parameter ${key}")
+            return self.parameters[key]
         return self._resolve_path(parts)
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
@@ -440,6 +447,8 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
         if node.keywords:
             raise QueryTranslationError("keyword arguments cannot be translated to SQL")
         name = node.func.id
+        if name == "any" and len(node.args) == 2:
+            return self._filtered_any(node)
         arguments = [self.visit(argument) for argument in node.args]
         if name == "today" and not arguments:
             return _TideCurrentDate()
@@ -545,6 +554,53 @@ class _SQLExpressionTranslator(ast.NodeVisitor):
             )
         raise QueryTranslationError(
             f"function {name!r} is not yet translatable to SQL"
+        )
+
+    def _filtered_any(self, node: ast.Call) -> Any:
+        """``any(collection, condition)`` as EXISTS over the folded rows.
+
+        The condition is translated on the collection's own row -- the
+        alias the correlated subquery reads -- so a link table's two
+        references are compared where they are stored.
+        """
+
+        collection_node, condition = node.args
+        field = (
+            self.entity.fields.get(collection_node.id)
+            if isinstance(collection_node, ast.Name)
+            else None
+        )
+        if (
+            field is None
+            or field.metadata["type"] != "collection"
+            or not field.target_entity
+        ):
+            raise QueryTranslationError(
+                "any(collection, condition) folds one of the entity's own collections"
+            )
+        collection = self._collection(self.visit(collection_node), "any")
+        target = self.model.entity(field.target_entity)
+        row = collection.from_clauses[-1]
+        tables = dict(self.tables or {})
+        tables[target.name] = row
+        self._relationship_index += 1
+        rows = _SQLExpressionTranslator(
+            source=self.source,
+            model=self.model,
+            entity=target,
+            columns=row.c,
+            tables=tables,
+            parameters=self.parameters,
+            relationship_criteria=self.relationship_criteria,
+            policy_stack=self.policy_stack,
+            alias_prefix=f"{self.alias_prefix}_{self._relationship_index}_row",
+            calculating=self.calculating,
+        )
+        predicate = _truth(rows._scalar(rows.visit(condition), "any"))
+        if not isinstance(predicate, ColumnElement):
+            predicate = true() if predicate is True else false()
+        return exists(
+            self._collection_select(collection, 1, extra_predicates=(predicate,))
         )
 
     def _resolve_path(self, parts: tuple[str, ...]) -> Any:

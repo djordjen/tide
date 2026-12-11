@@ -881,6 +881,7 @@ export class TideApi {
     lookup: TidePresentationLookup,
     searchText: string,
     signal?: AbortSignal,
+    thisValues?: Record<string, unknown>,
   ): Promise<TideRecord[]> {
     const candidate = searchText.trim()
     const fields = candidate ? lookup.search_fields : [null]
@@ -912,7 +913,15 @@ export class TideApi {
             // Echoed verbatim from the manifest; spread so a contract
             // without a source produces a body with no such key, which is
             // what a server from before the edge existed will accept.
-            ...(lookup.source ? { lookup_source: lookup.source } : {}),
+            // The record's values ride beside the edge only when its
+            // filter reads them; `this` is then the lookup's own key.
+            ...(lookup.source
+              ? {
+                  lookup_source: thisValues
+                    ? { ...lookup.source, this: thisValues }
+                    : lookup.source,
+                }
+              : {}),
           } satisfies TideQueryInput),
         },
         signal,

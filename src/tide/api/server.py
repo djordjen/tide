@@ -118,6 +118,7 @@ from tide.reporting.xlsx import SPREADSHEET_AVAILABLE, render_xlsx
 from tide.api.wire import (
     coerce_identity as _coerce_identity,
     decode_filter_value as _decode_filter_value,
+    decode_this_values as _decode_this_values,
     decode_wire_value as _decode_wire_value,
     primary_key as _primary_key,
     wire_audit_event as _wire_audit_event,
@@ -2740,6 +2741,15 @@ def _query_endpoint(
                         (payload.lookup_source.entity, payload.lookup_source.field)
                         if payload.lookup_source is not None
                         else None
+                    ),
+                    lookup_this=(
+                        _decode_this_values(
+                            records.model,
+                            payload.lookup_source.entity,
+                            payload.lookup_source.this,
+                        )
+                        if payload.lookup_source is not None
+                        else ()
                     ),
                     named_filter=(
                         (payload.named_filter.view, payload.named_filter.name)

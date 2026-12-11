@@ -442,6 +442,14 @@ function draftValue(
   return String(value)
 }
 
+/** One field's draft value as a save would send it. */
+export function draftWireValue(
+  field: TidePresentationFormField,
+  value: unknown,
+): unknown {
+  return payloadValue(field, value)
+}
+
 function payloadValue(
   field: TidePresentationFormField,
   value: unknown,

@@ -75,8 +75,14 @@ The v0.1 compiler checks:
 - reference editor modes, lookup-view target compatibility, and type-safe
   `on_select` draft assignments;
 - `lookup_filter` declarations: reference fields only (`TIDE293`), with the
-  expression validated as a boolean over the *target* entity's fields and
-  `$` parameters refused;
+  expression validated as a boolean over the *target* entity's fields. Its
+  one parameter is `$this`, the record being edited: `$this.<path>` must name
+  a field of the record, walk only through references (`TIDE303`/`TIDE305`)
+  and end on one stored value -- not a collection, not a calculated field
+  (`TIDE306`); bare `$this`, and `$this` anywhere else, is `TIDE304`. A
+  lookup filter alone may fold one of the target's own collections with a
+  condition, `any(collection, condition)`, the condition reading the folded
+  rows' own fields, `$this` and constants (`TIDE306`);
 - `soft_delete` declarations: the marker field must exist, be an `integer`
   or a `boolean`, and be `readonly` (`TIDE294`);
 - `stored_as` on `time` fields only (`TIDE295`);

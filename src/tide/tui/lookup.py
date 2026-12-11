@@ -157,6 +157,7 @@ class LookupScreen(ModalScreen[dict[str, Any] | None]):
         *,
         create_view: ResolvedView | None = None,
         source: tuple[str, str] | None = None,
+        this: tuple[tuple[str, Any], ...] = (),
     ) -> None:
         super().__init__()
         self.model = model
@@ -167,6 +168,9 @@ class LookupScreen(ModalScreen[dict[str, Any] | None]):
         # The reference edge this dialog serves: the service narrows the
         # rows by the edge's declared lookup filter, here and in remote mode.
         self.source = source
+        # What the edge's filter reads of the record being edited, as the
+        # form held it when the dialog opened.
+        self.this = this
         self.entity = model.entity(view.entity)
         self.create_view = create_view
         self.can_create = bool(
@@ -293,6 +297,7 @@ class LookupScreen(ModalScreen[dict[str, Any] | None]):
                 self.context,
                 limit=self.page_size,
                 source=self.source,
+                this=self.this,
             )
         except (TideRuntimeError, ValueError) as error:
             self._records = ()

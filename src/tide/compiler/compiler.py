@@ -14,6 +14,7 @@ from tide.compiler.expressions import (
     POLICY_PARAMETERS,
     ExpressionResult,
     scalar_shape,
+    this_paths,
     validate_expression,
 )
 from tide.compiler.normalized import (
@@ -246,6 +247,7 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
                             mode="python", by_alias=True, exclude_none=True
                         ),
                         **_queryable_metadata(entity, field_name, shapes),
+                        **_lookup_this_metadata(field.lookup_filter),
                     }
                 ),
                 target_entity=field.target,
@@ -1753,9 +1755,9 @@ def _validate_entities(
                     )
                 elif field.target and field.target in entities:
                     # The criterion is a claim about the target's rows, so it
-                    # validates against the target entity -- and with no
-                    # declared parameters, which is the static gate: a ``$``
-                    # binding stays refused until a slice gives it a meaning.
+                    # validates against the target entity. ``$this`` reads
+                    # the record the row is chosen for; no other ``$``
+                    # binding has a meaning here.
                     _refuse_calculated_reads(
                         _validate_expression_at(
                             field.lookup_filter,
@@ -1765,6 +1767,8 @@ def _validate_entities(
                             (*field_path, "lookup_filter"),
                             diagnostics,
                             expected_type="boolean",
+                            this_entity=entity,
+                            allow_filtered_fold=True,
                         ),
                         "a lookup filter",
                         entities[field.target],
@@ -3778,6 +3782,8 @@ def _validate_expression_at(
     parameters: dict[str, str] | frozenset[str] = frozenset(),
     globals_: dict[str, str] | frozenset[str] = frozenset(),
     expected_type: str | None = None,
+    this_entity: EntitySource | None = None,
+    allow_filtered_fold: bool = False,
 ) -> ExpressionResult:
     result = validate_expression(
         expression,
@@ -3786,6 +3792,8 @@ def _validate_expression_at(
         parameters=parameters,
         globals_=globals_,
         expected_type=expected_type,
+        this_entity=this_entity,
+        allow_filtered_fold=allow_filtered_fold,
     )
     for issue in result.issues:
         _add(diagnostics, issue.code, issue.message, document, path)
@@ -4293,6 +4301,18 @@ def _refuse_unanswered_counts(
                 documents[entity_name],
                 ("fields", field_name, "computed", "expression"),
             )
+
+
+def _lookup_this_metadata(lookup_filter: str | None) -> dict[str, Any]:
+    """What of its record a lookup filter reads, for whoever binds it.
+
+    A picker hands these values over with the edge, and the commit lays
+    them from the record it saves; absent when the filter reads nothing
+    of the record, so a static filter's field is what it always was.
+    """
+
+    paths = this_paths(lookup_filter) if lookup_filter else ()
+    return {"lookup_this": paths} if paths else {}
 
 
 def _queryable_metadata(

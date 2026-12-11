@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useContext, useEffect, useMemo, useState } from "react"
 import { CirclePlus, ListChecks, Trash2 } from "lucide-react"
 
 import {
@@ -20,6 +20,7 @@ import {
   validateCollectionDrafts,
   type TideFormErrors,
 } from "@/lib/form-draft"
+import { LookupScope, type TideLookupScope } from "@/lib/lookup-this"
 import { cn } from "@/lib/utils"
 import { sectionCaptionClass } from "./form-field"
 
@@ -52,6 +53,16 @@ export function EditableCollection({
   onErrorsChange,
 }: EditableCollectionProps) {
   const form = useMemo(() => collectionEditorForm(section), [section])
+  // A line's pickers read the line itself, and -- when the server names
+  // the field -- the record it belongs to, as that record's form holds it.
+  const outer = useContext(LookupScope)
+  const lineScope = useMemo<TideLookupScope>(
+    () =>
+      section.owner_field && outer.record
+        ? { owner: { ...outer.record, field: section.owner_field } }
+        : {},
+    [outer.record, section.owner_field],
+  )
   const [selectedIndex, setSelectedIndex] = useState<number | null>(
     rows.length > 0 ? 0 : null,
   )
@@ -340,6 +351,7 @@ export function EditableCollection({
         // as a left accent so the table row and the fields editing it read
         // as one thing. Its group caption renders as the card's own band.
         <div className="mt-3 overflow-hidden rounded-lg border border-l-2 border-l-primary/55 bg-background shadow-xs">
+          <LookupScope.Provider value={lineScope}>
           <RecordFormEditor
             api={api}
             form={form}
@@ -356,6 +368,7 @@ export function EditableCollection({
             }
             onApplyValues={updateSelected}
           />
+          </LookupScope.Provider>
         </div>
       ) : null}
 

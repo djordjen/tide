@@ -323,9 +323,8 @@ product:
 
 `lookup_filter` is one boolean expression over the **target** entity's fields
 — the ordinary expression language, validated at compile time against the
-target, with `$` parameters refused (the criterion is static; it cannot see
-the caller or the draft). It is enforced in two places from the one
-declaration. Every picker narrows by it: the terminal's select and lookup
+target. It cannot see the caller; it can see the record being edited, through
+`$this` (below). It is enforced in two places from the one declaration. Every picker narrows by it: the terminal's select and lookup
 editors, the browser's lookup dialog, and remote mode, all of which name the
 reference edge on their queries and let the server resolve the rule from its
 own model. And the commit refuses a **newly chosen** row the criterion
@@ -340,6 +339,52 @@ stance TIDE takes toward rows it did not write. It is also the difference
 from a row policy: a row policy hides rows from a principal everywhere,
 while a lookup filter only narrows what may be *newly chosen* for one field,
 leaving the target's own browse untouched.
+
+A filter may read the record being edited — XAF's `'@This.Customer'` — so
+what is offered depends on what has been chosen so far:
+
+```yaml
+address:
+  type: reference
+  target: crm.Address
+  lookup_view: crm.Address.lookup
+  lookup_filter: customer == $this.customer
+```
+
+`$this.<field>` reads one stored value of the record: a scalar, or a
+reference followed as far as the path goes (`$this.course.course_type`). A
+collection or a calculated field is refused (`TIDE306`): a picker hands over
+what the record holds. On a line, the owner reference names the record the
+line belongs to *as edited*, unsaved changes included — a seat's hotel can
+follow the course type its course is being given. A value not chosen yet
+compares as null, as XAF's does: an invoice with no customer is offered the
+addresses that name no customer.
+
+The record is not on the server while it is being edited, so each picker
+hands over the values the filter reads beside the edge, and the server walks
+the rest of each path as the reader; a hop that reader may not read refuses
+the list. The commit asks the same rule of a newly chosen row, as before, and
+now also of a stored choice whose record changed under it: changing an
+invoice's customer while its address belongs to another customer refuses the
+save, on the address, naming what changed — `address no longer fits its
+lookup filter now that customer changed`. A choice that already did not fit
+and whose record did not change is left alone. TIDE does not clear a stale
+choice itself; that is a lifecycle hook's to do.
+
+A filter may also fold one of the **target's** own collections with a
+condition, which is how a many-to-many through a link table reads — XAF's
+`[HotelsApplicable][...]`:
+
+```yaml
+hotel:
+  type: reference
+  target: tp.Hotel
+  lookup_filter: active == true and any(links, course_type == $this.course_type)
+```
+
+`any(collection, condition)` is true when one of the collection's rows meets
+the condition, which reads those rows' own fields, `$this` and constants. It
+is a lookup filter's only, and the database answers it as `EXISTS`.
 
 Workflow invariants remain developer-owned entity metadata. For example:
 

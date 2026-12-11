@@ -631,6 +631,20 @@ carries one: an unknown view or name is `400`, a filter that reads a value
 the principal may not read is `403`, and a body with no filter chosen omits
 the key. The manifest lists each view's usable filters as `{name, label}`.
 
+A picker's query carries `lookup_source`, `{"entity": ..., "field": ...}`:
+the reference it is choosing for. The server narrows the rows by that
+reference's declared `lookup_filter`; like `named_filter`, the key names a
+declaration and never carries one. When the filter reads the record being
+edited (`$this`), the values ride beside the edge as `this`, keyed by the
+paths the manifest's lookup contract lists under `this` -- `{"entity":
+"sales.Invoice", "field": "address", "this": {"customer": 2}}` -- and the
+server walks the rest of each path as the caller. Every listed path must be
+handed over and nothing else may be, each typed as its field (`400`). A
+line reading through its owner hands over the owner's next value,
+`{"course.course_type": 2}`, read off the owner as edited; the collection
+section names that owner field as `owner_field`. Cursors pin the values, so
+page 2 is the same customer's.
+
 A query may carry `related`, `{"entity": ..., "field": ..., "identity": ...}`:
 the rows an associated collection -- one without `cascade`, which is not
 part of its record -- holds for one owner. `{"entity": "crm.Customer",

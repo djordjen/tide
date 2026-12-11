@@ -28,6 +28,9 @@ class CursorShape:
     # deserialize -- they then mismatch a criteria-carrying query instead of
     # silently opening an unfiltered page.
     criteria: tuple[str, ...] = ()
+    # The values those criteria were bound with -- a picker's ``$this`` --
+    # so a page asked for another record's choices is another query.
+    bindings: tuple[tuple[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

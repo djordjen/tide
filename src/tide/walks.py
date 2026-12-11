@@ -16,7 +16,11 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from tide.calculated import Walk
 from tide.compiler.expressions import expression_paths
-from tide.compiler.normalized import NormalizedEntity, collection_is_owned
+from tide.compiler.normalized import (
+    NormalizedEntity,
+    NormalizedField,
+    collection_is_owned,
+)
 from tide.security.engine import PROTECTED
 
 
@@ -157,6 +161,70 @@ def rows_reached(
                 reached.append(value)
         nodes = reached
     return [node for node in nodes if isinstance(node, dict)]
+
+
+def this_path_field(
+    entities: Mapping[str, NormalizedEntity], entity: NormalizedEntity, path: str
+) -> NormalizedField | None:
+    """The field a ``$this`` path (or a prefix of one) ends on, or None.
+
+    Each hop before the last is a reference -- the only walk ``$this``
+    makes -- so a path that is not one names nothing.
+    """
+
+    current = entity
+    parts = path.split(".")
+    for index, part in enumerate(parts):
+        field = current.fields.get(part)
+        if field is None:
+            return None
+        if index == len(parts) - 1:
+            return field
+        if field.metadata["type"] != "reference" or not field.target_entity:
+            return None
+        current = entities[str(field.target_entity)]
+    return None
+
+
+def held_this_value(
+    entities: Mapping[str, NormalizedEntity],
+    entity: NormalizedEntity,
+    held: Mapping[str, Any],
+    path: str,
+) -> Any:
+    """What ``$this.<path>`` reads on a held copy whose walks are laid.
+
+    A reference at the end reads as the identity it names, whether it is
+    still an identity or a row a walk laid there; a hop that reaches no
+    row reads as nothing.
+    """
+
+    node: Any = held
+    current = entity
+    parts = path.split(".")
+    for index, part in enumerate(parts):
+        if not isinstance(node, Mapping):
+            return None
+        value = node.get(part)
+        if value is PROTECTED:
+            return None
+        field = current.fields[part]
+        target = (
+            entities[str(field.target_entity)] if field.target_entity else None
+        )
+        if index == len(parts) - 1:
+            if isinstance(value, Mapping) and target is not None:
+                key = next(
+                    name
+                    for name, candidate in target.fields.items()
+                    if candidate.metadata.get("primary_key")
+                )
+                return value.get(key)
+            return value
+        if target is None:
+            return None
+        node, current = value, target
+    return None
 
 
 def unfollowed(value: Any) -> bool:

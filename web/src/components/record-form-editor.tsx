@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -44,6 +45,7 @@ import {
   textEmphasisClass,
   type TideEmphasis,
 } from "@/lib/emphasis"
+import { LookupScope, lookupThisValues } from "@/lib/lookup-this"
 import { referenceRecordHref } from "@/lib/reference-link"
 import {
   acceptsNumericDraft,
@@ -65,6 +67,8 @@ import {
   readOnlyValueClass,
   sectionCaptionClass,
 } from "./form-field"
+
+const NO_SCOPE = {}
 
 interface RecordFormEditorProps {
   api: TideApi
@@ -711,15 +715,20 @@ function ReferenceLookupDialog({
       lookup.operations.includes("create") &&
       isEditableForm(createForm),
   )
+  // What the edge's filter reads of the record being edited, as the form
+  // holds it now: part of the key, so another customer is another list.
+  const scope = useContext(LookupScope)
+  const thisValues = lookupThisValues(lookup, form, draft, scope)
   const query = useQuery({
     queryKey: [
       "reference-lookup",
       lookup.owner_entity,
       lookup.field,
+      thisValues ?? null,
       debouncedSearch,
     ],
     queryFn: ({ signal }) =>
-      api.searchLookup(lookup, debouncedSearch, signal),
+      api.searchLookup(lookup, debouncedSearch, signal, thisValues),
     enabled: !creating,
     staleTime: 10_000,
     // The search term is part of the key, so without this the table empties
@@ -1111,29 +1120,33 @@ function NestedCreate({
             {saveError}
           </p>
         ) : null}
-        <RecordFormEditor
-          api={api}
-          form={form}
-          forms={forms}
-          draft={draft}
-          editableFields={editableFields}
-          errors={errors}
-          disabled={saveMutation.isPending}
-          onChange={(name, value) => {
-            setDraft((current) => ({ ...current, [name]: value }))
-            setErrors((current) => {
-              if (!current[name]) {
-                return current
-              }
-              const next = { ...current }
-              delete next[name]
-              return next
-            })
-          }}
-          onApplyValues={(values) =>
-            setDraft((current) => ({ ...current, ...values }))
-          }
-        />
+        {/* A record created from a picker is a record of its own: its
+            pickers read it, not the record the picker serves. */}
+        <LookupScope.Provider value={NO_SCOPE}>
+          <RecordFormEditor
+            api={api}
+            form={form}
+            forms={forms}
+            draft={draft}
+            editableFields={editableFields}
+            errors={errors}
+            disabled={saveMutation.isPending}
+            onChange={(name, value) => {
+              setDraft((current) => ({ ...current, [name]: value }))
+              setErrors((current) => {
+                if (!current[name]) {
+                  return current
+                }
+                const next = { ...current }
+                delete next[name]
+                return next
+              })
+            }}
+            onApplyValues={(values) =>
+              setDraft((current) => ({ ...current, ...values }))
+            }
+          />
+        </LookupScope.Provider>
       </div>
       <footer className="flex justify-end gap-2 border-t px-4 py-3">
         <Button

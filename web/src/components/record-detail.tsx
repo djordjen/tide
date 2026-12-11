@@ -102,6 +102,7 @@ import {
   focusFirstEditor,
   focusFirstError,
 } from "@/lib/form-focus"
+import { LookupScope, type TideLookupScope } from "@/lib/lookup-this"
 import { cn } from "@/lib/utils"
 
 interface RecordDetailProps {
@@ -345,6 +346,13 @@ export function RecordDetail({
   const [conflictLoading, setConflictLoading] = useState(false)
   const snapshot = query.data
   const record = snapshot?.record
+  // What this record's pickers -- its own and its lines' -- may read of it
+  // when a lookup filter names `$this`: the form as edited, and the record
+  // as read for a field the form does not show.
+  const lookupScope = useMemo<TideLookupScope>(
+    () => ({ record: { form, draft, stored: record } }),
+    [form, draft, record],
+  )
   const error =
     query.error instanceof TideApiError
       ? query.error
@@ -1243,6 +1251,7 @@ export function RecordDetail({
   }
 
   return (
+    <LookupScope.Provider value={lookupScope}>
     <main className="flex min-h-0 flex-1 flex-col p-4 md:p-6">
       <header className="mb-4 flex shrink-0 items-start justify-between gap-4">
         <div className="min-w-0">
@@ -1834,5 +1843,6 @@ export function RecordDetail({
         />
       ) : null}
     </main>
+    </LookupScope.Provider>
   )
 }

@@ -16,6 +16,7 @@ from tide.compiler.normalized import (
 )
 from tide.security import PROTECTED
 from tide.temporal import parse_duration, parse_time
+from tide.walks import this_path_field
 from tide.services.remote_files import is_remote_file, remote_file_projection
 from tide.services import (
     ActionAuditEvent,
@@ -153,6 +154,35 @@ def coerce_identity(
         # which is the distinction between the ValueError and the TypeError.
         return value if isinstance(value, UUID) else UUID(str(value))
     raise TypeError
+
+
+def decode_this_values(
+    model: ApplicationModel,
+    owner_name: str,
+    supplied: Mapping[str, Any] | None,
+) -> tuple[tuple[str, Any], ...]:
+    """A picker's ``$this`` values, read as the fields their paths end on."""
+
+    if not supplied:
+        return ()
+    try:
+        owner = model.entity(owner_name)
+    except (KeyError, ValueError) as error:
+        raise QueryFieldError(
+            f"unknown lookup source entity {owner_name!r}"
+        ) from error
+    decoded: list[tuple[str, Any]] = []
+    for path, value in supplied.items():
+        field = this_path_field(model.entities, owner, path)
+        if field is None or field.metadata["type"] == "collection":
+            raise QueryFieldError(f"lookup source does not read $this.{path}")
+        try:
+            decoded.append((path, decode_wire_value(model, field, value)))
+        except (TypeError, ValueError, ArithmeticError) as error:
+            raise QueryFieldError(
+                f"$this.{path} does not hold a {field.metadata['type']} value"
+            ) from error
+    return tuple(decoded)
 
 
 def decode_filter_value(

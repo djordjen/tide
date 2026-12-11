@@ -226,6 +226,23 @@ describe("a lookup dialog's query", () => {
     })
   })
 
+  it("hands over the record's values beside the edge", async () => {
+    const bodies = captureQueryBodies()
+
+    await new TideApi("token").searchLookup(
+      lookupContract({ entity: "tp.Invoice", field: "address" }),
+      "",
+      undefined,
+      { customer: 2 },
+    )
+
+    expect(bodies[0].lookup_source).toEqual({
+      entity: "tp.Invoice",
+      field: "address",
+      this: { customer: 2 },
+    })
+  })
+
   it("sends no lookup_source key when the manifest names none", async () => {
     const bodies = captureQueryBodies()
 

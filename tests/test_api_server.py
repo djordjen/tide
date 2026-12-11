@@ -466,6 +466,8 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "operations": ["list", "get", "create", "update", "delete"],
             "create_view": "crm.Customer.edit",
             "source": None,
+            # Null like `source`: the customer's filter reads no record.
+            "this": None,
         }
         product_fields = manifest["forms"]["catalog.Product.edit"]["fields"]
         assert {

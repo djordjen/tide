@@ -511,6 +511,10 @@ class RecordEditScreen(Screen[Any]):
         # depends only on what it points at -- which also means one query
         # serves every field aimed at the same target.
         self._reference_options: dict[tuple[str, str], tuple[tuple[str, Any], ...]] = {}
+        # What each dependent edge's options were asked with: a filter that
+        # reads the record (`$this`) is asked again only when that changed.
+        self._reference_asked: dict[tuple[str, str], tuple[tuple[str, Any], ...]] = {}
+        self._refreshing_options = False
         self._reference_records: dict[str, dict[Any, dict[str, Any]]] = {}
         self._editors: dict[str, Editor] = {}
         self._pending_conflict: RecordConflict | None = None
@@ -781,6 +785,11 @@ class RecordEditScreen(Screen[Any]):
     ) -> None:
         event.stop()
         self._open_lookup(event.lookup)
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        # A reference chosen may be what another picker's filter reads.
+        if event.select.has_class("editable-value"):
+            self._refresh_dependent_options()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         pane = self._pane_for_widget(event.data_table.id)
@@ -1167,6 +1176,7 @@ class RecordEditScreen(Screen[Any]):
                 value,
             )
             editor.disabled = not editable or field_name in locked
+        self._refresh_dependent_options()
         self._update_actions()
 
     def _line_locks(self) -> dict[str, dict[Any, tuple[str, ...]]]:
@@ -1361,19 +1371,30 @@ class RecordEditScreen(Screen[Any]):
             else:
                 editor.value = ""
 
-    def _load_reference_options(self) -> None:
-        fields = [
-            (self.entity.name, self.entity.field(name), self.view)
+    def _reference_fields(
+        self,
+    ) -> list[tuple[str, NormalizedField, ResolvedView, _CollectionPane | None]]:
+        """Every reference edited on this screen, with the pane it is a line of."""
+
+        fields: list[
+            tuple[str, NormalizedField, ResolvedView, _CollectionPane | None]
+        ] = [
+            (self.entity.name, self.entity.field(name), self.view, None)
             for name in self.scalar_fields
         ]
         for pane in self.collections.values():
             fields.extend(
-                (pane.entity.name, pane.entity.field(name), pane.inline_view)
+                (pane.entity.name, pane.entity.field(name), pane.inline_view, pane)
                 for name in pane.editor_fields
             )
-        for owner_name, field, view in fields:
-            if field.metadata["type"] != "reference" or not field.target_entity:
-                continue
+        return [
+            item
+            for item in fields
+            if item[1].metadata["type"] == "reference" and item[1].target_entity
+        ]
+
+    def _load_reference_options(self) -> None:
+        for owner_name, field, view, pane in self._reference_fields():
             # Options are cached per edge, not per target: two references to
             # one entity may narrow differently, and the edge is what the
             # service resolves the declared lookup filter from.
@@ -1382,22 +1403,120 @@ class RecordEditScreen(Screen[Any]):
                 continue
             if self._reference_editor(field.name, view) == "lookup":
                 continue
-            try:
-                page = self.records.query_page(
-                    field.target_entity,
-                    QuerySpec(limit=500, lookup_source=edge),
-                    self.context,
-                )
-            except TideRuntimeError:
-                continue
-            target = self.model.entity(field.target_entity)
-            key = _primary_key(target)
-            self._reference_options[edge] = tuple(
-                (_record_title(target, record), record[key]) for record in page.records
+            options = self._query_options(edge, field, pane)
+            if options is not None:
+                self._reference_options[edge] = options
+
+    def _query_options(
+        self,
+        edge: tuple[str, str],
+        field: NormalizedField,
+        pane: _CollectionPane | None,
+    ) -> tuple[tuple[str, Any], ...] | None:
+        assert field.target_entity is not None
+        this = self._this_values(field, pane)
+        try:
+            page = self.records.query_page(
+                field.target_entity,
+                QuerySpec(limit=500, lookup_source=edge, lookup_this=this),
+                self.context,
             )
-            known = self._reference_records.setdefault(field.target_entity, {})
-            for record in page.records:
-                known.setdefault(record[key], record)
+        except (TideRuntimeError, ValueError):
+            return None
+        self._reference_asked[edge] = this
+        target = self.model.entity(field.target_entity)
+        key = _primary_key(target)
+        known = self._reference_records.setdefault(field.target_entity, {})
+        for record in page.records:
+            known.setdefault(record[key], record)
+        return tuple(
+            (_record_title(target, record), record[key]) for record in page.records
+        )
+
+    def _this_values(
+        self, field: NormalizedField, pane: _CollectionPane | None
+    ) -> tuple[tuple[str, Any], ...]:
+        """What a picker hands over of the record its filter reads.
+
+        The record's own value of each ``$this`` path's first field -- the
+        server walks on from there -- except that a line's path through its
+        owner reads the owner as this form holds it, unsaved edits
+        included, so a new course's seats are offered by the type chosen.
+        """
+
+        paths = tuple(field.metadata.get("lookup_this") or ())
+        if not paths:
+            return ()
+        inverse = (
+            self.entity.field(pane.name).metadata.get("inverse")
+            if pane is not None
+            else None
+        )
+        handed: dict[str, Any] = {}
+        for path in paths:
+            parts = path.split(".")
+            if pane is not None and parts[0] == inverse and len(parts) > 1:
+                handed[".".join(parts[:2])] = self._form_value(parts[1])
+            elif pane is not None:
+                handed[parts[0]] = self._line_value_in_hand(pane, parts[0])
+            else:
+                handed[parts[0]] = self._form_value(parts[0])
+        return tuple(sorted(handed.items()))
+
+    def _form_value(self, name: str) -> Any:
+        editor = self._editors.get(name)
+        if editor is not None:
+            return _editor_value(self.entity.field(name), editor)
+        return self.session.values.get(name)
+
+    def _line_value_in_hand(self, pane: _CollectionPane, name: str) -> Any:
+        if pane.selected is None:
+            return None
+        editor = pane.editors.get(name)
+        if editor is not None:
+            return _editor_value(pane.entity.field(name), editor)
+        return pane.lines[pane.selected].get(name)
+
+    def _refresh_dependent_options(self) -> None:
+        """Ask again the choices that read the record, where it changed.
+
+        The value in an editor is kept offerable even when it no longer
+        fits: the save is what refuses it, and a Select refuses a value
+        outside its options by taking the screen down.
+        """
+
+        if self._refreshing_options:
+            return
+        self._refreshing_options = True
+        try:
+            for owner_name, field, view, pane in self._reference_fields():
+                if not field.metadata.get("lookup_this"):
+                    continue
+                if self._reference_editor(field.name, view) == "lookup":
+                    continue
+                editors = self._editors if pane is None else pane.editors
+                editor = editors.get(field.name)
+                if not isinstance(editor, Select):
+                    continue
+                edge = (owner_name, field.name)
+                if self._reference_asked.get(edge) == self._this_values(field, pane):
+                    continue
+                options = self._query_options(edge, field, pane)
+                if options is None:
+                    continue
+                self._reference_options[edge] = options
+                value = _editor_value(field, editor)
+                if value is not None and all(
+                    offered != value for _label, offered in options
+                ):
+                    options = (
+                        *options,
+                        (self._reference_display(field, value), value),
+                    )
+                editor.set_options(options)
+                editor.value = value if value is not None else Select.NULL
+        finally:
+            self._refreshing_options = False
 
     def _open_lookup(self, editor: LookupField) -> None:
         prefix, collection, field_name = _editor_identity(editor.id)
@@ -1430,6 +1549,7 @@ class RecordEditScreen(Screen[Any]):
                 self.model.views[lookup_name],
                 create_view=self._reference_create_view(field.name, view),
                 source=(entity.name, field.name),
+                this=self._this_values(field, pane),
             ),
             lambda result: self._lookup_selected(editor, field, pane, result),
         )
@@ -1484,6 +1604,7 @@ class RecordEditScreen(Screen[Any]):
                 display=display,
             )
         _preview_computed_fields(entity, updated)
+        self._refresh_dependent_options()
         self._set_message(
             f"{_record_title(target, selected)} selected; initial values applied."
         )

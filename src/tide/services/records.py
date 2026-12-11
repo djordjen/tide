@@ -56,7 +56,9 @@ from tide.walks import (
     expression_walks,
     held_copy,
     rows_reached,
+    held_this_value,
     state_walks,
+    this_path_field,
     unfollowed,
 )
 from tide.model.source import SUMMARIZABLE_FIELD_TYPES, SUMMARY_FUNCTIONS
@@ -648,14 +650,19 @@ class RecordsService:
         return (str(declared),) if declared else ()
 
     def _resolve_lookup_source(
-        self, queried_entity: str, source: tuple[str, str]
-    ) -> tuple[str, ...]:
+        self,
+        queried_entity: str,
+        source: tuple[str, str],
+        this: tuple[tuple[str, Any], ...],
+        context: RequestContext,
+    ) -> tuple[tuple[str, ...], dict[str, Any]]:
         """Turn a query's reference edge into its declared criteria.
 
         Raises ``QueryFieldError`` -- the caller-facing refusal every query
         door already maps -- because a bad edge is a bad query, not a server
         fault. The edge must point at the entity being queried: anything
-        else is a claim about some other picker's rows.
+        else is a claim about some other picker's rows. A filter reading
+        the record (``$this``) comes back with the values bound.
         """
 
         owner_name, field_name = source
@@ -679,7 +686,88 @@ class RecordsService:
                 f"lookup source {owner_name}.{field_name} does not target "
                 f"{queried_entity}"
             )
-        return self.lookup_criteria(owner_name, field_name)
+        return (
+            self.lookup_criteria(owner_name, field_name),
+            self._lookup_bindings(owner, field, dict(this), context),
+        )
+
+    def _lookup_bindings(
+        self,
+        owner: NormalizedEntity,
+        field: NormalizedField,
+        supplied: Mapping[str, Any],
+        context: RequestContext,
+    ) -> dict[str, Any]:
+        """Bind what a lookup filter reads of the record a picker chooses for.
+
+        The picker hands over each ``$this`` path, or the part of it it
+        holds -- a line holds its course's type, a record edited on its own
+        holds the course -- and the rest is walked here, as this principal
+        reads: what they are shown walks as they read (2026-12-10). It must
+        hand over exactly what the filter reads, so a value that would
+        narrow nothing is refused rather than ignored.
+        """
+
+        edge = f"{owner.name}.{field.name}"
+        paths = tuple(field.metadata.get("lookup_this") or ())
+        if not paths:
+            if supplied:
+                raise QueryFieldError(
+                    f"lookup source {edge} reads nothing of the record"
+                )
+            return {}
+        prefixes = {
+            ".".join(path.split(".")[:cut])
+            for path in paths
+            for cut in range(1, len(path.split(".")) + 1)
+        }
+        for key in supplied:
+            if key not in prefixes:
+                raise QueryFieldError(
+                    f"lookup source {edge} does not read $this.{key}"
+                )
+        bindings: dict[str, Any] = {}
+        for path in paths:
+            parts = path.split(".")
+            held = next(
+                (
+                    cut
+                    for cut in range(len(parts), 0, -1)
+                    if ".".join(parts[:cut]) in supplied
+                ),
+                None,
+            )
+            if held is None:
+                raise QueryFieldError(f"lookup source {edge} needs $this.{path}")
+            prefix = ".".join(parts[:held])
+            reached = this_path_field(self.model.entities, owner, prefix)
+            assert reached is not None
+            value = supplied[prefix]
+            if value is not None:
+                value_type = str(reached.metadata["type"])
+                if value_type == "reference" and reached.target_entity:
+                    target = self.model.entity(reached.target_entity)
+                    value_type = str(
+                        target.field(_primary_key(target)).metadata["type"]
+                    )
+                value, valid = _coerce_scalar(value_type, value)
+                if not valid:
+                    raise QueryFieldError(
+                        f"$this.{prefix} does not hold a value of type {value_type}"
+                    )
+            for part in parts[held:]:
+                if value is None:
+                    break
+                assert reached.target_entity is not None
+                row = self.get(reached.target_entity, value, context)
+                value = row.get(part)
+                if value is PROTECTED:
+                    raise AuthorizationError(
+                        f"$this.{path} walks through a value this reader may not read"
+                    )
+                reached = self.model.entity(reached.target_entity).field(part)
+            bindings[f"this.{path}"] = value
+        return bindings
 
     def _resolve_related(
         self,
@@ -861,21 +949,42 @@ class RecordsService:
         lookup_source: tuple[str, str] | None,
         named_filter: tuple[str, str] | None,
         context: RequestContext,
-    ) -> tuple[str, ...]:
-        """The declared criteria a query asked for by name, resolved."""
+        lookup_this: tuple[tuple[str, Any], ...] = (),
+    ) -> tuple[tuple[str, ...], dict[str, Any]]:
+        """The declared criteria a query asked for by name, resolved.
 
-        return (
-            *(
-                self._resolve_lookup_source(entity_name, lookup_source)
-                if lookup_source is not None
-                else ()
-            ),
-            *(
-                self._resolve_named_filter(entity_name, named_filter, context)
-                if named_filter is not None
-                else ()
-            ),
+        With the values they are bound with: what a lookup filter reads of
+        the record being edited.
+        """
+
+        lookup, bindings = (
+            self._resolve_lookup_source(
+                entity_name, lookup_source, lookup_this, context
+            )
+            if lookup_source is not None
+            else ((), {})
         )
+        if lookup_source is None and lookup_this:
+            raise QueryFieldError("$this values ride a lookup source")
+        return (
+            (
+                *lookup,
+                *(
+                    self._resolve_named_filter(entity_name, named_filter, context)
+                    if named_filter is not None
+                    else ()
+                ),
+            ),
+            bindings,
+        )
+
+    def _criteria_parameters(
+        self, context: RequestContext, bindings: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """The parameters a query's criteria read: the principal's, and the
+        values its declared criteria were bound with."""
+
+        return {**self.security.policy_parameters(context), **bindings}
 
     def lookup_records(
         self,
@@ -886,6 +995,7 @@ class RecordsService:
         *,
         limit: int = 20,
         source: tuple[str, str] | None = None,
+        this: tuple[tuple[str, Any], ...] = (),
     ) -> tuple[dict[str, Any], ...]:
         """Return a bounded secured lookup result, matching any search field."""
 
@@ -905,7 +1015,12 @@ class RecordsService:
             return tuple(
                 self.query(
                     entity_name,
-                    QuerySpec(sort=sort, limit=limit, lookup_source=source),
+                    QuerySpec(
+                        sort=sort,
+                        limit=limit,
+                        lookup_source=source,
+                        lookup_this=this,
+                    ),
                     context,
                 )
             )
@@ -918,6 +1033,7 @@ class RecordsService:
                     sort=sort,
                     limit=limit,
                     lookup_source=source,
+                    lookup_this=this,
                 ),
                 context,
             )
@@ -1083,13 +1199,14 @@ class RecordsService:
         identity: Any,
         criteria: tuple[str, ...],
         context: RequestContext,
+        bindings: Mapping[str, Any] | None = None,
     ) -> bool:
         try:
             self.repository.get(
                 entity_name,
                 identity,
                 row_criteria=criteria,
-                criteria_parameters=self.security.policy_parameters(context),
+                criteria_parameters=self._criteria_parameters(context, bindings or {}),
                 relationships=self._criteria_plan(entity_name, criteria, context),
             )
         except (RowPolicyMismatch, NotFoundError):
@@ -1233,8 +1350,12 @@ class RecordsService:
                     f"{request.function} cannot summarize {field_type} "
                     f"field {request.field!r}"
                 )
-        criteria = self._query_criteria(
-            entity_name, query.lookup_source, query.named_filter, context
+        criteria, bindings = self._query_criteria(
+            entity_name,
+            query.lookup_source,
+            query.named_filter,
+            context,
+            query.lookup_this,
         )
         normalized_filters = tuple(
             _normalize_filter(self.model, entity, condition)
@@ -1256,6 +1377,7 @@ class RecordsService:
                 tuple(sorted(self.security.effective_permissions(context.principal))),
             ),
             criteria=criteria,
+            bindings=tuple(sorted(bindings.items())),
         )
         after: tuple[Any, ...] | None = None
         if query.cursor is not None:
@@ -1283,7 +1405,7 @@ class RecordsService:
                 *self.security.row_criteria(entity_name, "list"),
                 *criteria,
             ),
-            criteria_parameters=self.security.policy_parameters(context),
+            criteria_parameters=self._criteria_parameters(context, bindings),
             relationships=self._relationship_plan(
                 entity_name,
                 context,
@@ -1343,6 +1465,7 @@ class RecordsService:
                 normalized_filters,
                 context,
                 criteria=criteria,
+                bindings=bindings,
             ),
         )
 
@@ -1423,7 +1546,9 @@ class RecordsService:
         ) + self._related_filters(entity, related, context)
         # The list a funnel offers is drawn from the rows the grid shows, so
         # the view's chosen filter narrows it exactly as it narrows the page.
-        criteria = self._query_criteria(entity_name, None, named_filter, context)
+        criteria, _bindings = self._query_criteria(
+            entity_name, None, named_filter, context
+        )
         values, truncated = self.repository.distinct(
             entity_name,
             field_name,
@@ -1472,6 +1597,7 @@ class RecordsService:
         context: RequestContext,
         *,
         criteria: tuple[str, ...] = (),
+        bindings: Mapping[str, Any] | None = None,
     ) -> tuple[tuple[SummaryRequest, Any], ...]:
         """Answer each summary over the whole set the page's query admits.
 
@@ -1503,7 +1629,7 @@ class RecordsService:
                 *self.security.row_criteria(entity_name, "list"),
                 *criteria,
             ),
-            criteria_parameters=self.security.policy_parameters(context),
+            criteria_parameters=self._criteria_parameters(context, bindings or {}),
             relationships=self._relationship_plan(
                 entity_name,
                 context,
@@ -1722,13 +1848,17 @@ class RecordsService:
         derived_issues = self._coerce_values(entity.name, values)
         if derived_issues:
             raise ValidationFailed(derived_issues)
+        rules = self.rule_values(entity.name, values, context)
         issues = [
-            *self._validate_entity(
-                entity.name,
+            *self._validate_entity(entity.name, values, rules=rules),
+            *self._reference_filter_issues(
+                entity,
+                session,
                 values,
-                rules=self.rule_values(entity.name, values, context),
+                context,
+                rules=rules,
+                original_rules={} if session.is_new else original,
             ),
-            *self._reference_filter_issues(entity, session, values, context),
             *self._attachment_issues(entity, session, values, context),
         ]
         # Errors always refuse; a warning refuses until its rule id is in the
@@ -2331,20 +2461,28 @@ class RecordsService:
         session: RecordSession,
         values: dict[str, Any],
         context: RequestContext,
+        *,
+        rules: Mapping[str, Any],
+        original_rules: Mapping[str, Any],
     ) -> list[ValidationIssue]:
         """Refuse newly chosen rows a reference's lookup_filter excludes.
 
-        Only the choosing moment is gated: a value that arrives unchanged
+        The choosing moment is gated: a value that arrives unchanged
         never re-fires, whoever wrote it -- TIDE tolerates rows it did not
         write, and a history referencing a since-retired row stays editable.
-        A target that does not load keeps the repository's own behaviour;
-        eligibility is a question about rows that exist.
+        The one exception is a filter that reads its record (``$this``):
+        when what it reads changed, the stored choice is chosen again,
+        under the record it now belongs to (ruled 2026-12-11, "D2 A").
+        ``rules`` and ``original_rules`` are the record as saved and as it
+        was, with what their rules walk to laid on -- a line's owner as
+        edited. A target that does not load keeps the repository's own
+        behaviour; eligibility is a question about rows that exist.
         """
 
         issues: list[ValidationIssue] = []
         original: Mapping[str, Any] = {} if session.is_new else session.original
         self._collect_reference_filter_issues(
-            entity, values, original, issues, context
+            entity, values, original, issues, context, rules, original_rules
         )
         return issues
 
@@ -2355,6 +2493,8 @@ class RecordsService:
         original: Mapping[str, Any],
         issues: list[ValidationIssue],
         context: RequestContext,
+        held: Mapping[str, Any],
+        held_original: Mapping[str, Any],
     ) -> None:
         for field_name, field in entity.fields.items():
             metadata = field.metadata
@@ -2364,8 +2504,25 @@ class RecordsService:
                 value = values.get(field_name)
                 if not (declared or live) or value is None:
                     continue
+                reads = tuple(metadata.get("lookup_this") or ())
+                bindings = {
+                    f"this.{path}": held_this_value(
+                        self.model.entities, entity, held, path
+                    )
+                    for path in reads
+                }
+                changed: tuple[str, ...] = ()
                 if original.get(field_name) == value:
-                    continue
+                    changed = tuple(
+                        path
+                        for path in reads
+                        if bindings[f"this.{path}"]
+                        != held_this_value(
+                            self.model.entities, entity, held_original, path
+                        )
+                    )
+                    if not changed:
+                        continue
                 try:
                     # A model-level read: eligibility is the model's rule
                     # about the row, so the writer's row policies on the
@@ -2373,7 +2530,7 @@ class RecordsService:
                     target_row = self.repository.get(field.target_entity, value)
                 except NotFoundError:
                     continue
-                if not all(
+                if not changed and not all(
                     bool(evaluate_expression(criterion, target_row))
                     for criterion in live
                 ):
@@ -2392,17 +2549,29 @@ class RecordsService:
                     # A filter counting the target's associated rows is the
                     # picker's question, asked of the repository as it was.
                     self._repository_admits(
-                        field.target_entity, value, (str(declared),), context
+                        field.target_entity,
+                        value,
+                        (str(declared),),
+                        context,
+                        bindings,
                     )
                     if self.security.reads_associated(
                         field.target_entity, str(declared)
                     )
-                    else evaluate_expression(str(declared), target_row)
+                    else evaluate_expression(
+                        str(declared), target_row, parameters=bindings
+                    )
                 ):
                     issues.append(
                         ValidationIssue(
                             "lookup_filter",
-                            f"{field_name} references a row its lookup filter excludes",
+                            (
+                                f"{field_name} no longer fits its lookup filter "
+                                f"now that {' and '.join(changed)} changed"
+                                if changed
+                                else f"{field_name} references a row its lookup "
+                                "filter excludes"
+                            ),
                             (field_name,),
                         )
                     )
@@ -2414,13 +2583,28 @@ class RecordsService:
                     identity = item.get(child_key)
                     if identity is not None:
                         original_children[identity] = item
-                for item in values.get(field_name) or ():
+                held_children: dict[Any, Mapping[str, Any]] = {}
+                for item in held_original.get(field_name) or ():
+                    if isinstance(item, Mapping) and item.get(child_key) is not None:
+                        held_children[item.get(child_key)] = item
+                held_items = held.get(field_name)
+                items = values.get(field_name) or ()
+                for index, item in enumerate(items):
+                    # The held copy keeps the list's order: item for item,
+                    # each naming its owner as it stands in hand.
+                    held_item = (
+                        held_items[index]
+                        if isinstance(held_items, list) and index < len(held_items)
+                        else item
+                    )
                     self._collect_reference_filter_issues(
                         child_entity,
                         item,
                         original_children.get(item.get(child_key), {}),
                         issues,
                         context,
+                        held_item,
+                        held_children.get(item.get(child_key), {}),
                     )
 
     def _validate_entity(
@@ -3882,6 +4066,13 @@ def _rule_expressions(entity: NormalizedEntity) -> list[Any]:
             action.get(part)
             for action in entity.actions.values()
             for part in ("visible_when", "enabled_when")
+        ),
+        # What each lookup filter reads of the record: the save asks the
+        # filter again of a choice whose record changed under it.
+        *(
+            path
+            for field in entity.fields.values()
+            for path in field.metadata.get("lookup_this") or ()
         ),
     ]
 

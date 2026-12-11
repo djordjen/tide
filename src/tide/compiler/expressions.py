@@ -78,6 +78,18 @@ class ExpressionResult:
     dependencies: tuple[str, ...]
     issues: tuple[ExpressionIssue, ...]
     value_type: str = "unknown"
+    # The record's own values a lookup filter reads through ``$this``, as
+    # dotted paths over that record (``customer``, ``course.course_type``).
+    this_paths: tuple[str, ...] = ()
+
+
+THIS = "__tide_parameter_this"
+"""``$this`` as a parsed expression names it: the record a lookup filter's
+picker is choosing for. Only a lookup filter is handed one."""
+
+FILTERED_FOLD_ONLY_IN_LOOKUPS = (
+    "any(collection, condition) is read in a lookup_filter only"
+)
 
 
 def validate_expression(
@@ -88,7 +100,18 @@ def validate_expression(
     parameters: Mapping[str, str] | frozenset[str] = frozenset(),
     globals_: Mapping[str, str] | frozenset[str] = frozenset(),
     expected_type: str | None = None,
+    this_entity: EntitySource | None = None,
+    allow_filtered_fold: bool = False,
 ) -> ExpressionResult:
+    """Check an expression over ``entity`` and say what it reads.
+
+    ``this_entity`` is the record ``$this`` stands for -- given to a
+    lookup filter, whose criterion is over the rows a picker offers and
+    may read the record they are offered to. ``allow_filtered_fold``
+    admits ``any(collection, condition)``, which only a lookup filter's
+    readers answer so far.
+    """
+
     tree, _, syntax_issue = _parse(expression)
     if syntax_issue:
         return ExpressionResult((), (syntax_issue,))
@@ -104,6 +127,8 @@ def validate_expression(
         entities=entities,
         parameters=parameter_types,
         globals_=global_types,
+        this_entity=this_entity,
+        allow_filtered_fold=allow_filtered_fold,
     )
     value_type = validator.visit(tree) or "unknown"
     if expected_type and not _compatible(value_type, expected_type):
@@ -117,7 +142,28 @@ def validate_expression(
         dependencies=tuple(sorted(validator.dependencies)),
         issues=tuple(validator.issues),
         value_type=value_type,
+        this_paths=tuple(sorted(validator.this_paths)),
     )
+
+
+def this_paths(expression: str) -> tuple[str, ...]:
+    """The paths over the record an expression reads through ``$this``."""
+
+    tree, _, issue = _parse(expression)
+    if issue or tree is None:
+        return ()
+    found: set[str] = set()
+
+    class _Collector(ast.NodeVisitor):
+        def visit_Attribute(self, node: ast.Attribute) -> None:
+            parts = _attribute_parts(node)
+            if parts[:1] == (THIS,):
+                found.add(".".join(parts[1:]))
+                return
+            self.generic_visit(node)
+
+    _Collector().visit(tree)
+    return tuple(sorted(found))
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,12 +274,17 @@ class _ExpressionValidator(ast.NodeVisitor):
         entities: Mapping[str, EntitySource],
         parameters: Mapping[str, str],
         globals_: Mapping[str, str],
+        this_entity: EntitySource | None = None,
+        allow_filtered_fold: bool = False,
     ) -> None:
         self.entity = entity
         self.entities = entities
         self.parameters = parameters
         self.globals = globals_
+        self.this_entity = this_entity
+        self.allow_filtered_fold = allow_filtered_fold
         self.dependencies: set[str] = set()
+        self.this_paths: set[str] = set()
         self.issues: list[ExpressionIssue] = []
 
     def generic_visit(self, node: ast.AST) -> str:
@@ -265,6 +316,14 @@ class _ExpressionValidator(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> str:
         name = node.id
         parameter_prefix = "__tide_parameter_"
+        if name == THIS and self.this_entity is not None:
+            self.issues.append(
+                ExpressionIssue(
+                    "TIDE304",
+                    "$this names the record; read one of its values: $this.<field>",
+                )
+            )
+            return "unknown"
         if name.startswith(parameter_prefix):
             parameter = name[len(parameter_prefix) :]
             if parameter not in self.parameters:
@@ -289,6 +348,8 @@ class _ExpressionValidator(ast.NodeVisitor):
         if not parts:
             self.issues.append(ExpressionIssue("TIDE301", "invalid attribute path"))
             return "unknown"
+        if parts[0] == THIS:
+            return self._this_path(parts[1:])
         current = self.entity
         through_collection = False
         final_type = "unknown"
@@ -313,6 +374,104 @@ class _ExpressionValidator(ast.NodeVisitor):
                 current = target
         self.dependencies.add(".".join(parts))
         return f"collection[{final_type}]" if through_collection else final_type
+
+    def _this_path(self, parts: tuple[str, ...]) -> str:
+        """Type ``$this.<parts>``: one stored value of the record, or one
+        reached through its references."""
+
+        if self.this_entity is None:
+            self.issues.append(ExpressionIssue("TIDE304", "unknown parameter $this"))
+            return "unknown"
+        current = self.this_entity
+        final_type = "unknown"
+        for index, part in enumerate(parts):
+            path = ".".join(parts[: index + 1])
+            field = current.fields.get(part)
+            if field is None:
+                self.issues.append(
+                    ExpressionIssue("TIDE303", f"unknown field path {path!r}")
+                )
+                return "unknown"
+            if field.type == "collection":
+                self.issues.append(
+                    ExpressionIssue(
+                        "TIDE306",
+                        f"$this reads one value: {path!r} is a collection",
+                    )
+                )
+                return "unknown"
+            if field.computed is not None and field.computed.materialization == "virtual":
+                # A picker hands over what the record holds; a calculated
+                # value is worked out from it, never held.
+                self.issues.append(
+                    ExpressionIssue(
+                        "TIDE306",
+                        f"$this reads stored values: {path!r} is calculated",
+                    )
+                )
+                return "unknown"
+            final_type = _field_type(field.type, field.target)
+            if index < len(parts) - 1:
+                if field.type != "reference" or not field.target:
+                    self.issues.append(
+                        ExpressionIssue(
+                            "TIDE305",
+                            f"field {part!r} is not a relationship and cannot be traversed",
+                        )
+                    )
+                    return "unknown"
+                target = self.entities.get(field.target)
+                if target is None:
+                    return "unknown"
+                current = target
+        self.this_paths.add(".".join(parts))
+        return final_type
+
+    def _filtered_any(self, node: ast.Call) -> str:
+        """Type ``any(collection, condition)``: XAF's ``[Collection][criteria]``.
+
+        The collection is one of the entity's own; the condition is asked
+        of each of its rows, reading their own values, ``$this`` and
+        constants -- a link table's two references, compared.
+        """
+
+        if not self.allow_filtered_fold:
+            self._refuse(FILTERED_FOLD_ONLY_IN_LOOKUPS)
+        collection, condition = node.args
+        field = (
+            self.entity.fields.get(collection.id)
+            if isinstance(collection, ast.Name)
+            else None
+        )
+        target = (
+            self.entities.get(field.target)
+            if field is not None and field.type == "collection" and field.target
+            else None
+        )
+        if field is None or target is None:
+            self._refuse(
+                "any(collection, condition) folds a collection of the record's "
+                "own: write any(<collection>, <condition>)"
+            )
+            return "boolean"
+        assert isinstance(collection, ast.Name)
+        self.dependencies.add(collection.id)
+        rows = _RowCondition(
+            entity=target,
+            entities=self.entities,
+            parameters=self.parameters,
+            globals_=self.globals,
+            this_entity=self.this_entity,
+        )
+        condition_type = rows.visit(condition)
+        self.issues.extend(rows.issues)
+        self.dependencies.update(
+            f"{collection.id}.{dependency}" for dependency in rows.dependencies
+        )
+        self.this_paths.update(rows.this_paths)
+        if condition_type not in {"boolean", "unknown"}:
+            self._refuse(f"the condition must be boolean, not {condition_type}")
+        return "boolean"
 
     def visit_BinOp(self, node: ast.BinOp) -> str:
         left = self.visit(node.left)
@@ -368,6 +527,10 @@ class _ExpressionValidator(ast.NodeVisitor):
         if node.keywords:
             self.issues.append(ExpressionIssue("TIDE301", "keyword arguments are not supported"))
         name = node.func.id
+        if name == "any" and len(node.args) == 2:
+            return self._filtered_any(node)
+        if name in _ONE_COLLECTION and len(node.args) != 1:
+            self._refuse(f"{name} takes one collection")
         argument_types = [self.visit(argument) for argument in node.args]
         if name in SCALAR_FUNCTIONS:
             return self._scalar_call(name, node, argument_types)
@@ -493,6 +656,45 @@ class _ExpressionValidator(ast.NodeVisitor):
         elif types[0].startswith("collection["):
             self._refuse("is_empty reads one value; a collection is counted with count(...)")
         return "boolean"
+
+
+_ONE_COLLECTION = frozenset({"count", "sum", "average", "any", "all"})
+"""The folds written over exactly one collection; ``min`` and ``max`` may
+also compare several values in place."""
+
+
+class _RowCondition(_ExpressionValidator):
+    """The condition of a filtered ``any``, over the folded rows themselves.
+
+    It reads their own values -- a link row's references compared as
+    identities -- ``$this`` and constants. A walk from them, a collection
+    of theirs or a fold inside is refused: the condition is one predicate
+    on one row of one table, which is what both adapters answer alike.
+    """
+
+    def _own_only(self, path: str, why: str) -> None:
+        self._refuse(f"the condition reads the folded rows' own fields; {path!r} {why}")
+
+    def visit_Name(self, node: ast.Name) -> str:
+        value_type = super().visit_Name(node)
+        if value_type.startswith("collection["):
+            self._own_only(node.id, "is a collection")
+        return value_type
+
+    def visit_Attribute(self, node: ast.Attribute) -> str:
+        parts = _attribute_parts(node)
+        if parts[:1] == (THIS,):
+            return super().visit_Attribute(node)
+        self._own_only(".".join(parts), "walks from them")
+        return "unknown"
+
+    def visit_Call(self, node: ast.Call) -> str:
+        if isinstance(node.func, ast.Name) and node.func.id in AGGREGATES and not (
+            node.func.id in {"min", "max"} and len(node.args) != 1
+        ):
+            self._refuse("the condition of a filtered any folds nothing further")
+            return "unknown"
+        return super().visit_Call(node)
 
 
 class _ScalarProbe(_ExpressionValidator):
@@ -634,6 +836,10 @@ class _Evaluator(ast.NodeVisitor):
         return self.values.get(node.id)
 
     def visit_Attribute(self, node: ast.Attribute) -> Any:
+        parts = _attribute_parts(node)
+        if parts[:1] == (THIS,):
+            # Bound by whoever asks: the picker's record, the record saved.
+            return self.parameters[".".join(("this", *parts[1:]))]
         value = self.visit(node.value)
         if isinstance(value, (list, tuple)):
             return [_lookup(item, node.attr) for item in value]
@@ -726,6 +932,21 @@ class _Evaluator(ast.NodeVisitor):
         if not isinstance(node.func, ast.Name) or node.func.id not in ALLOWED_FUNCTIONS:
             raise ValueError("function is not allowed")
         name = node.func.id
+        if name == "any" and len(node.args) == 2:
+            # EXISTS, as SQL asks it: a row whose condition is unknown is
+            # not one that matches.
+            rows = self.visit(node.args[0])
+            return any(
+                isinstance(row, Mapping)
+                and _Evaluator(
+                    source=self.source,
+                    values=row,
+                    parameters=self.parameters,
+                    globals_=self.globals,
+                ).visit(node.args[1])
+                is True
+                for row in rows or ()
+            )
         if name == "iif":
             # Only the answer given is computed: the reason to write a
             # conditional is often that the other branch cannot be.
@@ -816,6 +1037,9 @@ def _written_before_the_row(node: ast.expr) -> bool:
     reads the row is a column, and meets a null there as unknown.
     """
 
+    if isinstance(node, ast.Attribute):
+        # `$this.customer`: bound before the row, like any parameter.
+        return _attribute_parts(node)[:1] == (THIS,)
     return isinstance(node, ast.Name) and (
         node.id == "null" or node.id.startswith("__tide_parameter_")
     )
@@ -847,6 +1071,23 @@ class _ExpressionPathCollector(ast.NodeVisitor):
         self.paths.add((node.id,))
 
     def visit_Call(self, node: ast.Call) -> None:
+        if (
+            isinstance(node.func, ast.Name)
+            and node.func.id == "any"
+            and len(node.args) == 2
+            and isinstance(node.args[0], ast.Name)
+        ):
+            # A filtered fold reads its condition on the folded rows.
+            collection = node.args[0].id
+            self.paths.add((collection,))
+            rows = _ExpressionPathCollector()
+            rows.visit(node.args[1])
+            self.paths.update(
+                (collection, *path)
+                for path in rows.paths
+                if not path[0].startswith("__tide_parameter_")
+            )
+            return
         for argument in node.args:
             self.visit(argument)
         for keyword in node.keywords:

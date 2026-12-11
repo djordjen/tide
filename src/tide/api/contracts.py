@@ -160,6 +160,19 @@ class TideLookupSource(BaseModel):
     field: str = Field(min_length=1)
 
 
+class TideLookupSourceInput(TideLookupSource):
+    """The edge a picker query serves, with what its filter reads of the record.
+
+    ``this`` carries a value for each path the lookup contract's ``this``
+    lists -- or for a prefix of one the client holds, such as a line's
+    stored ``course`` -- keyed by that path. Values only: the filter stays
+    on the server, named by the edge. Absent when the edge reads nothing
+    of the record, so the query is what an older server accepts.
+    """
+
+    this: dict[str, Any] | None = None
+
+
 class TideNamedFilterRef(BaseModel):
     """A view's declared filter, named rather than spelled.
 
@@ -199,7 +212,7 @@ class TideQueryInput(BaseModel):
     limit: int = Field(default=100, ge=1, le=500)
     cursor: str | None = Field(default=None, min_length=1)
     summaries: tuple[TideSummaryInput, ...] = ()
-    lookup_source: TideLookupSource | None = None
+    lookup_source: TideLookupSourceInput | None = None
     named_filter: TideNamedFilterRef | None = None
     related: TideRelatedSource | None = None
 
@@ -654,6 +667,10 @@ class TidePresentationLookup(BaseModel):
     """Present only when the edge declares a lookup filter: the client echoes
     it as ``lookup_source`` on every query this contract names, and its
     absence tells the client not to send a key an older server would refuse."""
+    this: tuple[str, ...] | None = None
+    """Present only when the filter reads the record being edited: the
+    ``$this`` paths whose values the client sends as ``lookup_source.this``
+    -- each path, or a prefix of it the client holds."""
 
     @model_validator(mode="after")
     def lookup_configuration_is_consistent(
@@ -754,6 +771,11 @@ class TidePresentationFormCollection(BaseModel):
     collection, whose rows arrive inside the record."""
     query_path: str | None = Field(default=None, pattern=r"^/")
     resource_path: str | None = Field(default=None, pattern=r"^/")
+    owner_field: str | None = None
+    """The line field naming the record it belongs to, present only when a
+    line's lookup reads through it (``$this.course.course_type``): the
+    client reads that hop on the record being edited, unsaved changes
+    included, and hands the value over as ``course.course_type``."""
     sortable_fields: tuple[str, ...] = ()
     filterable_fields: tuple[str, ...] = ()
     page_size: int | None = Field(default=None, ge=1, le=500)

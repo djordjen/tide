@@ -17,7 +17,7 @@ from tide.api.contracts import (
     TideAuditHistory,
     TideDistinctInput,
     TideFilterInput,
-    TideLookupSource,
+    TideLookupSourceInput,
     TideNamedFilterRef,
     TideMassUpdateResult,
     TidePresentationManifest,
@@ -322,9 +322,16 @@ class TideApiClient:
                 for item in query.summaries
             ),
             lookup_source=(
-                TideLookupSource(
+                TideLookupSourceInput(
                     entity=query.lookup_source[0],
                     field=query.lookup_source[1],
+                    this=(
+                        {
+                            path: _encode_generic(value)
+                            for path, value in query.lookup_this
+                        }
+                        or None
+                    ),
                 )
                 if query.lookup_source is not None
                 else None
@@ -346,6 +353,10 @@ class TideApiClient:
         for key in ("lookup_source", "named_filter", "related"):
             if body.get(key) is None:
                 body.pop(key, None)
+        if isinstance(body.get("lookup_source"), dict) and (
+            body["lookup_source"].get("this") is None
+        ):
+            body["lookup_source"].pop("this", None)
         response = self._request(
             "POST",
             f"{resource}/_query",

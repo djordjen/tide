@@ -196,6 +196,8 @@ validation rule and an appearance rule may use them freely.
 | `DateDiffMonth(a, b)` | `(year(b) - year(a)) * 12 + month(b) - month(a)` |
 | `ToDecimal(x)` | not needed: whole numbers and decimals mix |
 | `Collection.Count`, `Collection.Sum(x)` | `count(collection)`, `sum(collection.x)` |
+| `'@This.Customer'` in a `DataSourceCriteria` | `$this.customer` in a [`lookup_filter`](APPLICATION-MODEL.md) -- the record being edited |
+| `[Collection][criteria]` | in a `lookup_filter`, over the target's own collection: `any(collection, condition)` |
 | `Collection[criteria].Count()` | not yet: an aggregate takes the whole collection |
 | `[PersistentAlias("...")]` on a property | a field with `computed: {expression: ...}` -- sortable and filterable when it is [one value from one row](#calculated-fields-a-query-can-ask-about) |
 

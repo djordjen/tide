@@ -75,6 +75,11 @@ class QuerySpec:
     # a remote service can forward the edge and let the server's own model
     # answer for the rule.
     lookup_source: tuple[str, str] | None = None
+    # What the edge's lookup filter reads of the record being edited --
+    # ``$this.customer`` -- as (path, value) pairs, each path the whole
+    # ``$this`` path or a prefix of it the caller holds; the service walks
+    # the rest. Values, never the rule: the edge still names it.
+    lookup_this: tuple[tuple[str, Any], ...] = ()
     # A view's declared filter, as (view name, filter name). Resolved the
     # same way and for the same reason: what a caller chooses is which
     # declared rule applies, never the rule's text.
