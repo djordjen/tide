@@ -2260,7 +2260,9 @@ def _validate_views(
             )
         for field_name in (*view.columns, *view.search, *view.fields.keys()):
             _require_field(entity, field_name, document, ("view",), diagnostics)
-        _validate_view_summaries(view, entity, document, diagnostics)
+        _validate_view_summaries(
+            view, entity, entities, shapes, document, diagnostics
+        )
         if _view_kind(view) == "browse":
             _validate_browse_edit_mode(
                 view.settings, document, ("settings",), diagnostics
@@ -3061,6 +3063,8 @@ def _validate_browse_edit_mode(
 def _validate_view_summaries(
     view: ViewSource,
     entity: EntitySource,
+    entities: dict[str, EntitySource],
+    shapes: Mapping[tuple[str, str], dict[str, Any] | str],
     document: SourceDocument,
     diagnostics: list[Diagnostic],
 ) -> None:
@@ -3103,14 +3107,12 @@ def _validate_view_summaries(
                 ("summaries", field_name),
             )
             continue
-        if field.type == "collection" or (
-            field.computed is not None
-            and field.computed.materialization == "virtual"
-        ):
+        refusal = _query_refusal(entity, entities, field_name, shapes)
+        if refusal is not None:
             _add(
                 diagnostics,
                 "TIDE284",
-                f"column {field_name!r} is not stored and cannot be summarized",
+                f"column {field_name!r} {refusal}, so it cannot be summarized",
                 document,
                 ("summaries", field_name),
             )
@@ -3137,6 +3139,7 @@ def _validate_reports(
     formats: set[str],
     diagnostics: list[Diagnostic],
 ) -> None:
+    shapes = _queryable_shapes(entities)
     for report_name, report in reports.items():
         document = documents[report_name]
         entity = entities.get(report.entity)
@@ -3184,6 +3187,8 @@ def _validate_reports(
             _validate_summary_report(
                 report,
                 entity,
+                entities,
+                shapes,
                 formats,
                 document,
                 diagnostics,
@@ -3296,6 +3301,8 @@ def _validate_reports(
 def _validate_summary_report(
     report: ReportSource,
     entity: EntitySource,
+    entities: dict[str, EntitySource],
+    shapes: Mapping[tuple[str, str], dict[str, Any] | str],
     formats: set[str],
     document: SourceDocument,
     diagnostics: list[Diagnostic],
@@ -3310,6 +3317,19 @@ def _validate_summary_report(
             document,
             ("query", "criteria"),
         )
+    elif report.query.criteria:
+        # Each comparison becomes a filter on the report's query, so
+        # what it compares must be something a query can compute.
+        for name in _summary_criteria_fields(report.query.criteria):
+            refusal = _query_refusal(entity, entities, name, shapes)
+            if refusal is not None:
+                _add(
+                    diagnostics,
+                    "TIDE257",
+                    f"report criteria field {name!r} {refusal}",
+                    document,
+                    ("query", "criteria"),
+                )
     for index, sort_name in enumerate(report.query.sort):
         field_name = sort_name.lstrip("+-")
         field = entity.fields.get(field_name)
@@ -3321,13 +3341,13 @@ def _validate_summary_report(
                 document,
                 ("query", "sort", index),
             )
-        elif field.type == "collection" or (
-            field.computed and field.computed.materialization == "virtual"
-        ):
+        elif (
+            refusal := _query_refusal(entity, entities, field_name, shapes)
+        ) is not None:
             _add(
                 diagnostics,
                 "TIDE257",
-                f"report sort field {field_name!r} is not queryable",
+                f"report sort field {field_name!r} {refusal}",
                 document,
                 ("query", "sort", index),
             )
@@ -3358,6 +3378,20 @@ def _validate_summary_report(
                 diagnostics,
                 "TIDE254",
                 "summary groups cannot use collection fields",
+                document,
+                (*path, "field"),
+            )
+        elif report.columns and (
+            refusal := _query_refusal(entity, entities, group.field, shapes)
+        ) is not None:
+            # A listing arrives sorted by its groups, so each group is a
+            # sort the query must be able to answer. Grouped totals
+            # without columns are gathered from rows in hand instead.
+            _add(
+                diagnostics,
+                "TIDE257",
+                f"report group field {group.field!r} {refusal}; a "
+                "listing is sorted by its groups",
                 document,
                 (*path, "field"),
             )
@@ -3429,7 +3463,9 @@ def _validate_summary_report(
             )
 
 
-def _summary_criteria_is_queryable(criteria: str) -> bool:
+def _summary_criteria_clauses(criteria: str) -> tuple[ast.expr, ...] | None:
+    """The clauses of a summary report's criteria, or None if it does not parse."""
+
     rewritten = re.sub(
         r"\$([A-Za-z_][A-Za-z0-9_]*)",
         r"__tide_parameter_\1",
@@ -3438,12 +3474,59 @@ def _summary_criteria_is_queryable(criteria: str) -> bool:
     try:
         expression = ast.parse(rewritten, mode="eval").body
     except SyntaxError:
-        return False
-    clauses = (
+        return None
+    return (
         tuple(expression.values)
         if isinstance(expression, ast.BoolOp) and isinstance(expression.op, ast.And)
         else (expression,)
     )
+
+
+def _summary_criteria_fields(criteria: str) -> tuple[str, ...]:
+    """The fields a summary report's criteria compares, in order.
+
+    Asked only of criteria `_summary_criteria_is_queryable` accepted:
+    each clause is a field compared with a value.
+    """
+
+    return tuple(
+        clause.left.id
+        for clause in _summary_criteria_clauses(criteria) or ()
+        if isinstance(clause, ast.Compare) and isinstance(clause.left, ast.Name)
+    )
+
+
+def _query_refusal(
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    field_name: str,
+    shapes: Mapping[tuple[str, str], dict[str, Any] | str],
+) -> str | None:
+    """Why a query cannot ask about ``field_name``, or None when it can.
+
+    A stored column and a calculated field a database can compute are
+    both something a query sorts, filters and adds up; a collection, and
+    a calculation worked out only on a record in hand, are not. Worded
+    as the rest of a sentence about the field. An unknown field is left
+    to the diagnostic that names it.
+    """
+
+    field = entity.fields.get(field_name)
+    if field is None:
+        return None
+    if field.type == "collection":
+        return "is a collection, not a value"
+    unqueryable = _unqueryable_step(entity, entities, field_name, shapes)
+    if unqueryable is None:
+        return None
+    _step, expression, reason = unqueryable
+    return f"is calculated as {expression!r}, which a query cannot compute: {reason}"
+
+
+def _summary_criteria_is_queryable(criteria: str) -> bool:
+    clauses = _summary_criteria_clauses(criteria)
+    if clauses is None:
+        return False
     for clause in clauses:
         if (
             not isinstance(clause, ast.Compare)

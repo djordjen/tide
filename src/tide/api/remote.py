@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from tide.api.client import TideApiClient, TideApiClientError, TideApiContractError
 from tide.api.contracts import TideSessionInfo
+from tide.calculated import entities_reached
 from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedEntity,
@@ -215,6 +216,31 @@ class RemoteRecordsService:
             remote.next_cursor,
             remote.references,
             summaries=remote.summaries,
+        )
+
+    def calculated_field_readable(
+        self,
+        entity_name: str,
+        field_name: str,
+        context: RequestContext,
+    ) -> bool:
+        """The server's rule, answered from what the session can say.
+
+        Every entity the calculation walks into or counts must be
+        readable. The session speaks only for entities exposed over
+        REST, so one it cannot speak for answers no: a renderer then
+        leaves out a total or a sort the server might have allowed, and
+        never offers one it would refuse -- a refused summary refuses
+        the whole page it rides on.
+        """
+
+        return all(
+            self.security.can_access_entity(
+                self.model.entity(target), "read", context
+            )
+            for target in entities_reached(
+                self.model.entity(entity_name).fields[field_name].metadata
+            )
         )
 
     def state_values(

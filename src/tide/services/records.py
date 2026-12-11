@@ -49,6 +49,7 @@ from tide.calculated import (
     Walk,
     calculate,
     calculated_fields,
+    entities_reached,
 )
 from tide.presentation import line_locks
 from tide.walks import (
@@ -1225,13 +1226,6 @@ class RecordsService:
             if request.function not in SUMMARY_FUNCTIONS:
                 raise ValueError(
                     f"unknown summary function {request.function!r}"
-                )
-            if entity.fields[request.field].metadata.get("queryable") is not None:
-                # A calculated field filters and sorts; an aggregate over
-                # one is a different query nobody has asked for yet.
-                raise ValueError(
-                    f"field {request.field!r} is not stored and cannot be "
-                    "summarized"
                 )
             field_type = str(entity.fields[request.field].metadata["type"])
             if field_type not in SUMMARIZABLE_FIELD_TYPES[request.function]:
@@ -2672,19 +2666,13 @@ class RecordsService:
         caller asks both.
         """
 
-        shape = self.model.entity(entity_name).fields[field_name].metadata.get(
-            "queryable"
-        )
-        if shape is None:
-            return True
-        # Walked to, or counted: a count of invoices tells about invoices.
-        targets = [target for hops, _terminal in shape["reads"] for _hop, target in hops]
-        targets.extend(target for _field, target in shape.get("collections", ()))
         return all(
             self.security.can_access_entity(
-                self.model.entity(str(target)), "read", context
+                self.model.entity(target), "read", context
             )
-            for target in targets
+            for target in entities_reached(
+                self.model.entity(entity_name).fields[field_name].metadata
+            )
         )
 
     def _calculated_fields(self, entity: NormalizedEntity) -> tuple[CalculatedField, ...]:

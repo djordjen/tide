@@ -699,6 +699,67 @@ class SQLAlchemyRepository:
 
         return resolve
 
+    def _aggregate_statement(
+        self,
+        entity: str,
+        summaries: tuple[SummaryRequest, ...],
+        *,
+        filters: tuple[FilterCondition, ...] = (),
+        row_criteria: tuple[str, ...] = (),
+        criteria_parameters: Mapping[str, Any] = NO_PARAMETERS,
+        relationships: RelationshipLoadPlan | None = None,
+    ) -> Select[Any]:
+        """One row answering every request, over a derived table of values.
+
+        Each summarized field is selected once, as its column or as its
+        calculation, from the rows the page's criteria admit; the
+        aggregates are taken over that. SQL Server refuses an aggregate
+        of an expression holding a subquery (error 130), and a walked or
+        counted calculation is one -- over a derived table it is a column
+        like any other, on every dialect.
+        """
+
+        table = self.table(entity)
+        resolve = self._field_resolver(
+            entity, table, relationships, criteria_parameters
+        )
+        labels: dict[str, str] = {}
+        values = []
+        for request in summaries:
+            if request.field in labels:
+                continue
+            value = resolve(request.field)
+            if value is None:
+                raise QueryTranslationError(
+                    f"field {entity}.{request.field} is not stored and "
+                    "cannot be summarized in SQL"
+                )
+            labels[request.field] = f"tide_value_{len(labels)}"
+            values.append(value.label(labels[request.field]))
+        # The root table is named outright: a select of nothing but
+        # correlated subqueries has no FROM of its own to correlate with.
+        inner = select(*values).select_from(table)
+        predicates = self._criteria_predicates(
+            entity,
+            table,
+            filters,
+            row_criteria=row_criteria,
+            criteria_parameters=criteria_parameters,
+            relationships=relationships,
+        )
+        if predicates:
+            inner = inner.where(and_(*predicates))
+        derived = inner.subquery("tide_summary")
+        aggregates = []
+        for request in summaries:
+            expression = self._SUMMARY_EXPRESSIONS.get(request.function)
+            if expression is None:
+                raise ValueError(
+                    f"unknown summary function {request.function!r}"
+                )
+            aggregates.append(expression(derived.c[labels[request.field]]))
+        return select(*aggregates)
+
     _SUMMARY_EXPRESSIONS = {
         "sum": func.sum,
         "count": func.count,
@@ -810,32 +871,14 @@ class SQLAlchemyRepository:
     ) -> dict[SummaryRequest, Any]:
         if not summaries:
             return {}
-        table = self.table(entity)
-        expressions = []
-        for request in summaries:
-            column = table.c.get(request.field)
-            if column is None:
-                raise QueryTranslationError(
-                    f"field {entity}.{request.field} is not stored and "
-                    "cannot be summarized in SQL"
-                )
-            expression = self._SUMMARY_EXPRESSIONS.get(request.function)
-            if expression is None:
-                raise ValueError(
-                    f"unknown summary function {request.function!r}"
-                )
-            expressions.append(expression(column))
-        statement = select(*expressions).select_from(table)
-        predicates = self._criteria_predicates(
+        statement = self._aggregate_statement(
             entity,
-            table,
-            filters,
+            summaries,
+            filters=filters,
             row_criteria=row_criteria,
             criteria_parameters=criteria_parameters,
             relationships=relationships,
         )
-        if predicates:
-            statement = statement.where(and_(*predicates))
         with self._reading() as connection:
             row = connection.execute(statement).one()
         return {request: row[index] for index, request in enumerate(summaries)}

@@ -238,12 +238,15 @@ def build_presentation_manifest(
                     for name in browse_filterable_fields(arrangeable, entity)
                     if _path_askable(entity, name, path_readable)
                 ),
+                # Offered as a sort is: one the service would refuse
+                # refuses the whole page it rides on.
                 summaries=tuple(
                     TideSummaryInput(field=name, function=str(function))
                     for name, function in (
                         view.data.get("summaries") or {}
                     ).items()
                     if name in field_names
+                    and _path_askable(entity, name, path_readable)
                 ),
                 edit=str(
                     view.data.get("settings", {}).get("edit", "form")

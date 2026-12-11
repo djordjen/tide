@@ -699,6 +699,7 @@ def test_browse_summaries_are_compiler_validated(tmp_path: Path) -> None:
                 "  flag: {type: boolean}",
                 "  root: {type: reference, target: demo.Root}",
                 "  derived: {type: decimal, computed: {expression: price}}",
+                "  shout: {type: string, computed: {expression: \"name + '!'\"}}",
             ]
         ),
         encoding="utf-8",
@@ -745,13 +746,14 @@ def test_browse_summaries_are_compiler_validated(tmp_path: Path) -> None:
                 "view: demo.Thing.wrong_types",
                 "entity: demo.Thing",
                 "kind: browse",
-                "columns: [name, happened_on, flag, root, derived]",
+                "columns: [name, happened_on, flag, root, derived, shout]",
                 "summaries:",
                 "  name: sum",
                 "  happened_on: avg",
                 "  flag: min",
                 "  root: max",
                 "  derived: count",
+                "  shout: count",
             ]
         ),
         encoding="utf-8",
@@ -789,7 +791,16 @@ def test_browse_summaries_are_compiler_validated(tmp_path: Path) -> None:
     assert "avg requires a numeric column; 'happened_on' is date" in legality
     assert "min requires an orderable column; 'flag' is boolean" in legality
     assert "max requires an orderable column; 'root' is reference" in legality
-    assert "column 'derived' is not stored and cannot be summarized" in legality
+    # A calculation a query can compute is summarized like a column; one
+    # it cannot is refused, saying why.
+    assert not any("derived" in message for message in legality)
+    assert any(
+        message.startswith(
+            "column 'shout' is calculated as \"name + '!'\", which a "
+            "query cannot compute"
+        )
+        for message in legality
+    ), legality
     assert any(
         diagnostic.code == "TIDE215" and "ghost" in diagnostic.message
         for diagnostic in caught.value.diagnostics

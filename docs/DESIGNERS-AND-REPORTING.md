@@ -471,7 +471,12 @@ and a row that does not say whose it is cannot be pivoted.
 
 Summary criteria are the shared typed expression syntax, restricted in this
 initial slice to direct field comparisons joined by `and` so they translate to
-the structured repository query. Group values and aggregate inputs come only
+the structured repository query. That query asks only about what a query can
+compute: each field the criteria compare, each sort field, and -- for a
+grouped listing, which arrives sorted by its groups -- each group field is a
+stored field or a
+[calculated field a query can compute](EXPRESSIONS-AND-VALIDATION.md#calculated-fields-a-query-can-ask-about),
+and anything else is refused at compile time with the reason (`TIDE257`). Group values and aggregate inputs come only
 from row/field-policy-projected records. The runtime refuses generation when a
 next page would make the totals incomplete. The compiler validates report
 access, parameters and expression types, fields, listing columns, aggregate

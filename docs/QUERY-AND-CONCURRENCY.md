@@ -62,9 +62,14 @@ counts non-null values and a null never joins a `sum`. Over an empty set
 everything but `count` is null, and `count` is 0. `avg` never reaches a
 database: it is the service dividing sum by count exactly and rounding
 half-even to the field's declared scale (two places for an integer column),
-so both repositories and every dialect answer identically. A summary over an
-unknown field, a field the caller cannot read, an unstored column, or a type
-the function cannot answer is refused the way a bad filter is; an exact
+so both repositories and every dialect answer identically. A calculated
+field a query can compute is summarized like a stored column, over the
+values a reader is shown; SQL takes every total over a derived table of
+the values, which SQL Server needs for a walked or counted one. A summary
+over an unknown field, a field the caller cannot read -- a calculated one
+included, when it walks into rows the caller may not read -- a field no
+query can compute, or a type the function cannot answer is refused the way
+a bad filter is; an exact
 duplicate request is refused, while distinct functions over one field --
 `min` and `max` of a date is a period -- are legitimate.
 

@@ -991,14 +991,20 @@ class TideApp(App[None]):
         self.sort_fields = browse_sortable_fields(self.columns, self.entity)
         declared_summaries = view.data.get("summaries") or {}
         # The same filter the manifest applies for the browser: a summary
-        # over a field this principal cannot read is a refusal, and the
-        # columns already render such values as Protected rather than
-        # failing the browse.
+        # over a field this principal cannot read -- or a calculation
+        # walking into rows it may not read -- is a refusal, and one
+        # refused summary would fail the whole page; the columns already
+        # render such values as Protected instead.
         self.summaries = tuple(
             SummaryRequest(str(name), str(function))
             for name, function in declared_summaries.items()
             if str(name) in self.columns
             and self.records.security.can_read_field(
+                self.entity.name,
+                str(name),
+                self.context,
+            )
+            and self.records.calculated_field_readable(
                 self.entity.name,
                 str(name),
                 self.context,

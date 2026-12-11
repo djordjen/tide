@@ -90,6 +90,22 @@ class CalculatedField:
     collections: tuple[AssociatedRows, ...] = ()
 
 
+def entities_reached(metadata: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every entity a calculated field reads rows of: walked into, or counted.
+
+    A principal may be shown the field, or ask a query about it, only
+    with read access to each one -- a count of invoices tells about
+    invoices. A field that is not a queryable calculation reaches none.
+    """
+
+    shape = metadata.get("queryable")
+    if shape is None:
+        return ()
+    targets = [str(target) for hops, _terminal in shape["reads"] for _hop, target in hops]
+    targets.extend(str(target) for _field, target in shape.get("collections", ()))
+    return tuple(dict.fromkeys(targets))
+
+
 def calculated_fields(
     entity: NormalizedEntity,
     entities: Mapping[str, NormalizedEntity],

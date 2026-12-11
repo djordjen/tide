@@ -293,6 +293,12 @@ reference (`customer.full_name`). Such a field:
   adapters, through REST, the Web grid and its funnels, the terminal and
   MCP. SQL translates the expression in place; a walk through a reference is
   a correlated subquery;
+- **is summarized** like a stored column: a browse's footer `summaries:`
+  and a query's summaries add it up over the whole filtered set -- the
+  values a person reads, at the scale the field declares -- and a summary
+  report may sort by it, compare it in its criteria and group a listing
+  by it. SQL takes the total over a derived table of the values, because
+  SQL Server refuses to aggregate an expression holding a subquery;
 - **may be read by a view's [named filter](#named-filters)**, and by another
   calculated field;
 - **reads through the rows it names.** The rows a page's calculated fields
@@ -309,9 +315,11 @@ reference (`customer.full_name`). Such a field:
 - **is askable only by a principal who may read everything it reaches** --
   every reference field it walks, every entity it walks into, and the field
   it reads there. Anyone else reads the value as protected, is refused the
-  filter or sort (`403`), and is not offered either by the presentation
-  manifest. Filtering on a value is reading it. On its own row a calculated
-  field is, as before, no more readable than the fields it is made of.
+  filter, sort or total (`403`), and is offered none of them by the
+  presentation manifest or the terminal -- a refused total would refuse
+  the whole page it rides on. Filtering on a value is reading it. On its
+  own row a calculated field is, as before, no more readable than the
+  fields it is made of.
 
 What stays a value on the record and nothing more:
 
@@ -324,8 +332,12 @@ What stays a value on the record and nothing more:
   database and a conversion error to another. `concat` joins text everywhere;
 - the several-argument `min` and `max`.
 
-A calculated field cannot be **summarized**, and a report still sorts by
-stored fields only.
+Where a declaration would have a query ask about one of these, the compiler
+refuses it and says which expression and why: a browse summary over one is
+`TIDE284`; a summary report sorting by one, comparing it in its criteria,
+or grouping a listing by it is `TIDE257`. A grouped total without
+`columns:` gathers its groups from the rows in hand, so it may group by
+one.
 
 **Two rules may not read one.** A row policy admits rows in the query and is
 then checked again on each row it returned; a lookup filter narrows a picker

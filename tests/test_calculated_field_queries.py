@@ -663,17 +663,6 @@ def test_a_field_that_reads_a_collection_stays_out_of_queries(
         records.distinct_values("demo.Order", "line_count", (), context)
 
 
-def test_a_calculated_field_is_not_something_to_add_up(
-    records: RecordsService,
-) -> None:
-    with pytest.raises(ValueError):
-        records.query_page(
-            "demo.Order",
-            QuerySpec(summaries=(SummaryRequest("amount", "sum"),)),
-            _context(),
-        )
-
-
 @pytest.mark.parametrize(
     ("field", "written"),
     (("line_count", "count(lines)"), ("line_units", "sum(lines.quantity)")),

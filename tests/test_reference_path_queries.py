@@ -365,7 +365,7 @@ def test_summaries_follow_a_path_filter(runtime: Runtime) -> None:
 # --- what stays refused -------------------------------------------------------
 
 
-def test_an_expression_is_askable_and_neither_kind_is_added_up(
+def test_an_expression_is_askable_and_a_path_is_counted(
     runtime: Runtime,
 ) -> None:
     """A path was the first calculated field a query could ask about; an
@@ -384,15 +384,21 @@ def test_an_expression_is_askable_and_neither_kind_is_added_up(
         QuerySpec(filters=(FilterCondition("double_fee", "gt", 1),)),
         context,
     ) == []
-    # A calculated field sorts and filters; it is not something to add up.
+    # Sorted and filtered, a path is summarized too: the count is of the
+    # names a person reads.
     from tide.data import SummaryRequest
 
-    with pytest.raises(ValueError):
-        records.query_page(
-            "demo.Attendance",
-            QuerySpec(summaries=(SummaryRequest("course_type_name", "count"),)),
-            context,
-        )
+    page = records.query_page(
+        "demo.Attendance",
+        QuerySpec(summaries=(SummaryRequest("course_type_name", "count"),)),
+        context,
+    )
+    shown = records.query("demo.Attendance", QuerySpec(limit=500), context)
+    # a4's course has no type and a5's course is deleted: three of five.
+    assert sum(record["course_type_name"] is not None for record in shown) == 3
+    assert dict(page.summaries or ()) == {
+        SummaryRequest("course_type_name", "count"): 3
+    }
 
 
 def test_a_path_is_no_way_round_a_field_the_reader_may_not_see(

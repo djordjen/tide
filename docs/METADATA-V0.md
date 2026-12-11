@@ -194,11 +194,14 @@ Each named column must appear in the same view's `columns:` -- diagnostics run
 before view resolution, so a summary against inherited columns would have
 nothing to look at -- and the function must fit the field: `sum` and `avg`
 require an integer or decimal column, `min` and `max` an orderable one
-(integer, decimal, string, date, datetime), while `count` accepts any stored
-non-collection field and counts its non-null values. Collection columns and
-virtual computed fields cannot be summarized, though a calculated field of
-one value from one row sorts and filters. Misplaced summaries report
-`TIDE283`; a function/type mismatch reports `TIDE284`. The values are computed
+(integer, decimal, string, date, datetime), while `count` accepts any
+non-collection field and counts its non-null values. A calculated field a
+query can compute -- one value from one row, or a count of an associated
+collection the database answers -- is summarized like a stored column;
+a collection column, and a calculation worked out only on a record in hand
+(`count(lines)` over an owned collection, text joined with `+`), cannot be.
+Misplaced summaries report `TIDE283`; a function/type mismatch, or a column
+no query can compute, reports `TIDE284` with the reason. The values are computed
 server-side over the query's whole filtered set -- never the visible page --
 and ride the page envelope; see
 [queries](QUERY-AND-CONCURRENCY.md) for the wire contract.
@@ -324,7 +327,7 @@ An action's `transition` block has its own codes, described under
 | `TIDE281` | an `appearance` rule granting `enabled` or `visible` rather than subtracting |
 | `TIDE282` | an `appearance` rule hiding a record rather than a field |
 | `TIDE283` | `summaries` on a non-browse view, without `columns:` beside it, or naming an unshown column |
-| `TIDE284` | a summary function its column's type cannot answer, or an unstored column |
+| `TIDE284` | a summary function its column's type cannot answer, or a column no query can compute (a collection, or a calculation worked out only on a record in hand) |
 | `TIDE285` | a browse `edit:` setting outside `form`/`inline`, wherever it is declared |
 | `TIDE286` | a `tide.`-prefixed permission the framework does not define |
 | `TIDE287` | a `file` field that declares no `max_size` |
