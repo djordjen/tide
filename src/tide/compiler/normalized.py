@@ -217,6 +217,15 @@ def set_by_change_rule(entity: NormalizedEntity, field_name: str) -> bool:
     )
 
 
+def sets_off_change_rule(entity: NormalizedEntity, field_name: str) -> bool:
+    """Whether a change to this field runs one of the entity's change rules."""
+
+    return any(
+        field_name in rule.get("when", ())
+        for rule in entity.metadata.get("on_change") or ()
+    )
+
+
 def field_is_writable(field: NormalizedField, mode: str) -> bool:
     """Return whether metadata permits a field in this mutation input mode.
 

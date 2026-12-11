@@ -51,8 +51,8 @@ state so Web can render a stable detail view without receiving authorization
 expressions. For compiler-resolved scalar form fields, the same projection adds
 safe editor constraints and resolved defaults. Authorized reference editors
 receive a bounded lookup contract with readable/searchable fields and an
-optional safe create form; selection and declarative defaults still run through
-the server reference-selection operation. Web create/update calls the ordinary
+optional safe create form; what a choice fills is a change rule, worked out
+by the server as the form asks and again at the save. Web create/update calls the ordinary
 generated REST resources, returns an observed ETag when present, and uses
 structured server validation issues for field feedback; the service layer still
 owns authorization, normalization, workflow rules, and concurrency. Authorized

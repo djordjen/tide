@@ -73,8 +73,9 @@ The v0.1 compiler checks:
 - collection views plus record-report access, primary-key parameter queries,
   typed expressions, root fields, detail collections/columns, and named formats
   (`TIDE251-256`);
-- reference editor modes, lookup-view target compatibility, and type-safe
-  `on_select` draft assignments;
+- reference editor modes and lookup-view target compatibility (a picker
+  only chooses; what the choice fills is a change rule, and `on_select` is
+  refused as an unknown key, `TIDE102`);
 - `lookup_filter` declarations: reference fields only (`TIDE293`), with the
   expression validated as a boolean over the *target* entity's fields. Its
   one parameter is `$this`, the record being edited: `$this.<path>` must name

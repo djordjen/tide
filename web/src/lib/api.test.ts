@@ -172,7 +172,6 @@ describe("a lookup dialog's query", () => {
     target_entity: "catalog.Product",
     resource_path: "/api/v1/products",
     query_path: "/api/v1/products/_query",
-    selection_path: "/api/v1/_tide/reference-selection",
     identity_field: "id",
     columns: [
       {

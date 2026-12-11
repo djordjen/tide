@@ -1472,16 +1472,22 @@ def test_textual_product_lookup_search_and_selection_defaults() -> None:
         app.context,
     )
     assert [record["code"] for record in matches] == ["SUP"]
-    selected = app.records.apply_reference_selection(
-        "sales.InvoiceLine",
+    selected = app.records.preview_change(
+        "sales.Invoice",
         "product",
-        {"description": "Old description", "unit_price": Decimal("1.00")},
-        3,
+        {},
         app.context,
+        collection="lines",
+        line={
+            "product": 3,
+            "description": "Old description",
+            "unit_price": Decimal("1.00"),
+        },
     )
-    assert selected["product"] == 3
-    assert selected["description"] == "Annual license"
-    assert selected["unit_price"] == Decimal("1200.00")
+    assert selected == {
+        "description": "Annual license",
+        "unit_price": Decimal("1200.00"),
+    }
 
     async def exercise() -> None:
         async with app.run_test(size=(120, 40)) as pilot:

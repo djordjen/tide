@@ -102,6 +102,7 @@ import {
   focusFirstEditor,
   focusFirstError,
 } from "@/lib/form-focus"
+import { ChangeHost, type TideChangeHost } from "@/lib/change-rules"
 import { LookupScope, type TideLookupScope } from "@/lib/lookup-this"
 import { cn } from "@/lib/utils"
 
@@ -379,6 +380,20 @@ export function RecordDetail({
   const lookupScope = useMemo<TideLookupScope>(
     () => ({ record: { form, draft, stored: record } }),
     [form, draft, record],
+  )
+  // What this record's change rules -- its own and its lines' -- run over
+  // when a field that sets one off changes: the form as edited, laid over
+  // the stored record, or over what a new one starts with.
+  const changeHost = useMemo<TideChangeHost>(
+    () => ({
+      record: {
+        entity: form.entity,
+        identity: mode === "update" ? identity ?? undefined : undefined,
+        form,
+        draft,
+      },
+    }),
+    [form, draft, mode, identity],
   )
   const loadError = mode === "create" ? startsQuery.error : query.error
   const error =
@@ -1306,6 +1321,7 @@ export function RecordDetail({
 
   return (
     <LookupScope.Provider value={lookupScope}>
+    <ChangeHost.Provider value={changeHost}>
     <main className="flex min-h-0 flex-1 flex-col p-4 md:p-6">
       <header className="mb-4 flex shrink-0 items-start justify-between gap-4">
         <div className="min-w-0">
@@ -1898,6 +1914,7 @@ export function RecordDetail({
         />
       ) : null}
     </main>
+    </ChangeHost.Provider>
     </LookupScope.Provider>
   )
 }

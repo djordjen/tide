@@ -424,7 +424,6 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "target_entity": "crm.Customer",
             "resource_path": "/api/v1/customers",
             "query_path": "/api/v1/customers/_query",
-            "selection_path": "/api/v1/_tide/reference-selection",
             "identity_field": "id",
             "columns": [
                 {
@@ -562,9 +561,8 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
         "428",
     }
     assert set(schema["paths"]["/api/v1/invoices/_query"]) == {"post"}
-    assert set(schema["paths"]["/api/v1/_tide/reference-selection"]) == {
-        "post"
-    }
+    assert set(schema["paths"]["/api/v1/_tide/on-change"]) == {"post"}
+    assert "/api/v1/_tide/reference-selection" not in schema["paths"]
     assert set(schema["paths"]["/api/v1/_tide/presentation"]) == {"get"}
     assert set(
         schema["paths"][
@@ -605,11 +603,11 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
     }
     assert create_schema["required"] == ["customer"]
     assert "required" not in update_schema
+    # The product's change rule fills the description and the price, so a
+    # caller may leave them out -- the save asks for them after the rule.
     assert set(nested_schema["required"]) == {
         "line_number",
-        "description",
         "quantity",
-        "unit_price",
         "product",
     }
     assert "invoice" not in nested_schema["properties"]

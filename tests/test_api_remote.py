@@ -156,13 +156,13 @@ def test_remote_facades_browse_create_edit_lookup_and_post_via_http() -> None:
             quantity=Decimal("2.000"),
             unit_price=Decimal("0.00"),
         )
-        selected = records.apply_reference_selection(
-            "sales.InvoiceLine",
-            "product",
-            line,
-            1,
-            context,
+        line["product"] = 1
+        line.update(
+            records.preview_change(
+                "sales.Invoice", "product", {}, context, collection="lines", line=line
+            )
         )
+        selected = line
         invoice.set("customer", 1)
         invoice.set("currency", "EUR")
         invoice.set("lines", [selected])

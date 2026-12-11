@@ -181,20 +181,16 @@ export function mutationPayload(
 }
 
 /**
- * Say what a draft holds so far, in the wire types the server insists on.
+ * What a draft holds, for the change rules to run over (`on_change`).
  *
- * This goes through the same `payloadValue` conversion as a save, because the
- * server decodes both with one strict decoder: an integer field must arrive as
- * a JSON number, a boolean as a JSON boolean. A text input only ever hands
- * back a string, so sending the draft raw made the server refuse the whole
- * selection -- and with it the assignments the selection exists to perform.
- *
- * It differs from `mutationPayload` in what it leaves out. A save replaces the
- * record, so every writable field is sent, empty ones included. A selection
- * only describes work in progress, so a field nobody has filled is omitted
- * rather than asserted as null.
+ * The same `payloadValue` conversion as a save, because the server decodes
+ * both with one strict decoder: an integer field must arrive as a JSON
+ * number, a boolean as a JSON boolean, and a text input only ever hands back
+ * a string. Every writable field the draft holds travels, an emptied one as
+ * null: clearing a customer is a change a rule reads. What the form cannot
+ * write the server reads off the stored record.
  */
-export function referenceSelectionDraft(
+export function changeRuleDraft(
   form: TideFormPresentation,
   draft: TideFormDraft,
 ): Record<string, unknown> {
@@ -203,8 +199,19 @@ export function referenceSelectionDraft(
       .filter(
         (field) => field.writable && draft[field.name] !== undefined,
       )
-      .map((field) => [field.name, payloadValue(field, draft[field.name])])
-      .filter(([, value]) => value !== null),
+      .map((field) => [field.name, payloadValue(field, draft[field.name])]),
+  )
+}
+
+/** Wire values as a draft holds them, for the fields this form shows. */
+export function draftValues(
+  form: TideFormPresentation,
+  values: Record<string, unknown>,
+): TideFormDraft {
+  return Object.fromEntries(
+    Object.entries(values)
+      .filter(([name]) => form.fields[name] !== undefined)
+      .map(([name, value]) => [name, draftValue(form.fields[name], value)]),
   )
 }
 

@@ -56,10 +56,6 @@ fields:
     # a row policy hiding inactive products from every read -- including the
     # products browse where someone would go to reactivate them.
     lookup_filter: active == true
-    on_select:
-      assign:
-        description: {from: name, overwrite: always}
-        unit_price: {from: unit_price, overwrite: always}
 
   total:
     type: decimal
@@ -81,3 +77,12 @@ validations:
     message: The line quantity is unusually large.
     fields: [quantity]
     run: [before_commit]
+
+# Choosing a product fills the line from it, through every door -- the
+# forms ask as the product is chosen, a REST or MCP save works it out. The
+# copies stay the line's own: a later price change does not reach them.
+on_change:
+  - when: [product]
+    set:
+      description: product.name
+      unit_price: product.unit_price

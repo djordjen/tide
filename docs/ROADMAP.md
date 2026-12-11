@@ -232,7 +232,7 @@ an invoice entirely by keyboard or mouse.
   Product lookup/Save & Select** with typed controls,
   defaults, masks, field-addressable validation, changed-field PATCH, and
   conditional ETag preconditions; lookup search uses readable metadata columns
-  and the server-owned reference-selection operation; nested line changes use
+  and the server's change rules (`/_tide/on-change`); nested line changes use
   one complete ETag-protected parent update and server-owned recomputation;
   **three-way stale-conflict review is implemented** with explicit
   Original/Current/Draft comparison, Current/Mine overlap choices,

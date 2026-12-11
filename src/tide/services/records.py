@@ -322,6 +322,87 @@ class RecordsService:
         values.pop(str(field.metadata.get("inverse")), None)
         return self._readable_values(target, values, context)
 
+    def preview_change(
+        self,
+        entity_name: str,
+        field_name: str,
+        values: Mapping[str, Any],
+        context: RequestContext,
+        *,
+        identity: Any = None,
+        collection: str | None = None,
+        line: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """What else a record being edited changes to, now one field has.
+
+        The change rules ``field_name`` sets off, run over the record as its
+        form holds it -- ``values`` laid over the stored record, or over
+        what a new one starts with -- and nothing is stored. Naming one of
+        the record's own ``collection`` asks it of a ``line`` of that
+        instead, whose rules read the record as edited. Only the fields the
+        rules changed come back, and of those only what the caller may read.
+
+        The field just changed is the only one taken as the person's: a form
+        is answered at the moment of the edit, as XAF's OnChanged is, and
+        what it shows is what the save then finds. A rule that cannot be
+        worked out yet is left as it is; the save names it.
+        """
+
+        entity = self.model.entity(entity_name)
+        if identity is not None:
+            record = deepcopy(self.begin_edit(entity_name, identity, context).values)
+        else:
+            self.security.authorize_entity(entity, "create", context)
+            record = self._new_row_values(entity, context)
+        stored = deepcopy(record)
+        record.update(deepcopy(dict(values)))
+        owner: tuple[str, dict[str, Any]] | None = None
+        if collection is None:
+            subject_entity, subject = entity, record
+        else:
+            field = entity.fields.get(collection)
+            if (
+                field is None
+                or field.metadata.get("type") != "collection"
+                or not field.target_entity
+                or not collection_is_owned(field)
+            ):
+                raise NotFoundError(f"{entity_name} owns no collection {collection!r}")
+            subject_entity = self.model.entity(field.target_entity)
+            edited = dict(line or {})
+            key = _primary_key(subject_entity)
+            stored_line: dict[str, Any] | None = next(
+                (
+                    deepcopy(dict(item))
+                    for item in stored.get(collection) or ()
+                    if isinstance(item, Mapping)
+                    and edited.get(key) is not None
+                    and item.get(key) == edited.get(key)
+                ),
+                None,
+            )
+            subject = (
+                stored_line
+                if stored_line is not None
+                else self._new_row_values(subject_entity, context)
+            )
+            subject.update(deepcopy(edited))
+            inverse = field.metadata.get("inverse")
+            if inverse:
+                owner = (str(inverse), self._held(entity, record))
+        if field_name not in subject_entity.fields:
+            raise NotFoundError(f"{subject_entity.name} has no field {field_name!r}")
+        if not field_is_writable(
+            subject_entity.field(field_name), "update"
+        ) or not self.security.can_write_field(subject_entity.name, field_name, context):
+            raise AuthorizationError(f"field {field_name!r} is not writable")
+        changed = self._run_change_rules(
+            subject_entity, subject, context, {field_name}, owner=owner, strict=False
+        )
+        return self._readable_values(
+            subject_entity, {name: subject[name] for name in changed}, context
+        )
+
     def _new_row_values(
         self, entity: NormalizedEntity, context: RequestContext
     ) -> dict[str, Any]:
@@ -1396,64 +1477,6 @@ class RecordsService:
                 if len(matches) >= limit:
                     return tuple(matches.values())
         return tuple(matches.values())
-
-    def apply_reference_selection(
-        self,
-        entity_name: str,
-        field_name: str,
-        values: Mapping[str, Any],
-        identity: Any,
-        context: RequestContext,
-    ) -> dict[str, Any]:
-        """Apply a secured reference choice and its declarative draft assignments."""
-
-        entity = self.model.entity(entity_name)
-        if field_name not in entity.fields:
-            raise ValueError(f"unknown field {field_name!r}")
-        reference = entity.field(field_name)
-        if reference.metadata["type"] != "reference" or not reference.target_entity:
-            raise ValueError(f"field {field_name!r} is not a reference")
-        if reference.metadata.get("readonly") or reference.metadata.get(
-            "write", "normal"
-        ) != "normal":
-            raise ImmutableFieldError(field_name, "reference field is not user-writable")
-        if not self.security.can_write_field(entity_name, field_name, context):
-            raise AuthorizationError(f"field {field_name!r} is not writable")
-
-        selected = self.get(reference.target_entity, identity, context)
-        target_entity = self.model.entity(reference.target_entity)
-        target_key = _primary_key(target_entity)
-        if selected.get(target_key) is PROTECTED:
-            raise AuthorizationError("lookup primary key is not readable")
-        result = deepcopy(dict(values))
-        result[field_name] = deepcopy(selected[target_key])
-        on_select = reference.metadata.get("on_select", {})
-        for destination_name, assignment in on_select.get("assign", {}).items():
-            destination = entity.field(destination_name)
-            if destination.metadata.get("readonly") or destination.metadata.get(
-                "write", "normal"
-            ) != "normal":
-                raise ImmutableFieldError(
-                    destination_name,
-                    "selection assignment target is not user-writable",
-                )
-            if not self.security.can_write_field(entity_name, destination_name, context):
-                raise AuthorizationError(f"field {destination_name!r} is not writable")
-            current = result.get(destination_name)
-            if (
-                assignment.get("overwrite", "always") == "when_blank"
-                and current is not None
-                and current != ""
-            ):
-                continue
-            source_name = assignment["from"]
-            source_value = selected.get(source_name)
-            if source_value is PROTECTED:
-                raise AuthorizationError(
-                    f"field {reference.target_entity}.{source_name!s} is not readable"
-                )
-            result[destination_name] = deepcopy(source_value)
-        return result
 
     def _load_authorized(
         self,

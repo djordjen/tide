@@ -795,17 +795,6 @@
           "default": null,
           "title": "Lookup Filter"
         },
-        "on_select": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/SelectionSource"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
         "order_by": {
           "anyOf": [
             {
@@ -1099,47 +1088,6 @@
         }
       },
       "title": "RestExposureSource",
-      "type": "object"
-    },
-    "SelectionAssignmentSource": {
-      "additionalProperties": false,
-      "properties": {
-        "from": {
-          "minLength": 1,
-          "title": "From",
-          "type": "string"
-        },
-        "overwrite": {
-          "default": "always",
-          "enum": [
-            "always",
-            "when_blank"
-          ],
-          "title": "Overwrite",
-          "type": "string"
-        }
-      },
-      "required": [
-        "from"
-      ],
-      "title": "SelectionAssignmentSource",
-      "type": "object"
-    },
-    "SelectionSource": {
-      "additionalProperties": false,
-      "properties": {
-        "assign": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SelectionAssignmentSource"
-          },
-          "title": "Assign",
-          "type": "object"
-        }
-      },
-      "required": [
-        "assign"
-      ],
-      "title": "SelectionSource",
       "type": "object"
     },
     "SoftDeleteSource": {

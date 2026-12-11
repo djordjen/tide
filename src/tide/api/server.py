@@ -56,6 +56,8 @@ from tide.api.contracts import (
     TideMassUpdateOutcome,
     TideMassUpdateResult,
     TideMassUpdateTarget as TideMassUpdateTargetInput,
+    TideChangeInput,
+    TideChangeResult,
     TideNewRecord,
     TideNewRecordInput,
     TidePresentationManifest,
@@ -63,8 +65,6 @@ from tide.api.contracts import (
     TideQueryInput,
     TideRelatedSource,
     TideSortInput,
-    TideReferenceSelectionInput,
-    TideReferenceSelectionResult,
     TideReportDocument,
     TideRoleCatalogue,
     TideRoleGrants,
@@ -1668,33 +1668,53 @@ def build_fastapi_app(
         )
 
     @app.post(
-        f"{base_path.rstrip('/')}/_tide/reference-selection",
+        f"{base_path.rstrip('/')}/_tide/on-change",
         tags=["TIDE"],
-        summary="Apply a secured reference selection to a draft",
-        response_model=TideReferenceSelectionResult,
-        responses=_documented_errors(400, 401, 403, 408, 409, 413, 422),
+        summary="What else a record being edited changes to, now one field has",
+        response_model=TideChangeResult,
+        responses=_documented_errors(400, 401, 403, 404, 408, 413, 422),
     )
-    def reference_selection(
-        payload: TideReferenceSelectionInput,
+    def on_change(
+        payload: TideChangeInput,
         context: RequestContext = Depends(request_context),
-    ) -> TideReferenceSelectionResult:
+    ) -> TideChangeResult:
+        # Entity-wide, like a new record: a line has no resource of its
+        # own, and what the form edits may not be stored yet.
+        if payload.entity not in model.entities:
+            raise NotFoundError(f"entity {payload.entity!r} was not found")
+        entity = model.entity(payload.entity)
+        subject = entity
+        if payload.collection is not None:
+            field = entity.fields.get(payload.collection)
+            if field is None or field.target_entity is None:
+                raise NotFoundError(
+                    f"{entity.name} owns no collection {payload.collection!r}"
+                )
+            subject = model.entity(field.target_entity)
         try:
-            entity = model.entity(payload.entity)
             values = _decode_draft(model, entity, payload.values)
-            field = entity.field(payload.field)
-            identity = _coerce_reference_identity(model, field, payload.identity)
+            line = (
+                _decode_draft(model, subject, payload.line)
+                if payload.line is not None
+                else None
+            )
+            identity = (
+                _coerce_identity(model, _primary_key(entity), payload.identity)
+                if payload.identity is not None
+                else None
+            )
         except (KeyError, TypeError, ValueError, InvalidOperation) as error:
-            raise _bad_request("reference-selection payload is invalid") from error
-        updated = records.apply_reference_selection(
+            raise _bad_request("on-change payload is invalid") from error
+        changed = records.preview_change(
             entity.name,
-            field.name,
+            payload.field,
             values,
-            identity,
             context,
+            identity=identity,
+            collection=payload.collection,
+            line=line,
         )
-        return TideReferenceSelectionResult(
-            values=_wire_draft(model, entity, updated),
-        )
+        return TideChangeResult(values=_wire_draft(model, subject, changed))
 
     @app.post(
         f"{base_path.rstrip('/')}/_tide/new-record",
@@ -3551,20 +3571,6 @@ def _decode_draft(
         field_name: _decode_wire_value(model, entity.field(field_name), value)
         for field_name, value in values.items()
     }
-
-
-def _coerce_reference_identity(
-    model: ApplicationModel,
-    field: NormalizedField,
-    value: Any,
-) -> Any:
-    if field.metadata["type"] != "reference" or field.target_entity is None:
-        raise ValueError(f"field {field.name!r} is not a reference")
-    return _decode_wire_value(
-        model,
-        _primary_key(model.entity(field.target_entity)),
-        value,
-    )
 
 
 def _wire_draft(

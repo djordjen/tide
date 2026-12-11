@@ -15,7 +15,8 @@ import {
   mutationPayload,
   newCollectionDraft,
   normalizeNumericDraft,
-  referenceSelectionDraft,
+  changeRuleDraft,
+  draftValues,
   shiftIsoDate,
   validateFormDraft,
   seededFormDraft,
@@ -133,11 +134,11 @@ describe("metadata-driven form drafts", () => {
     ).toEqual({ name: "Updated support" })
   })
 
-  it("sends a selection draft in the server's wire types, not the input's", () => {
-    // Every editor hands back a string. The server's selection decoder takes
-    // an integer only as a JSON number, so a draft passed through unconverted
-    // is refused whole and the selection assigns nothing.
-    const payload = referenceSelectionDraft(invoiceLineForm, {
+  it("asks the change rules in the server's wire types, not the input's", () => {
+    // Every editor hands back a string. The server's decoder takes an
+    // integer only as a JSON number, so a draft passed through unconverted
+    // is refused whole and the rules answer nothing.
+    const payload = changeRuleDraft(invoiceLineForm, {
       line_number: "1",
       quantity: "3",
       description: "",
@@ -148,19 +149,34 @@ describe("metadata-driven form drafts", () => {
     expect(payload).toEqual({
       line_number: 1,
       quantity: "3",
+      description: null,
+      product: null,
       taxable: false,
     })
     expect(typeof payload.line_number).toBe("number")
     expect(typeof payload.quantity).toBe("string")
   })
 
-  it("leaves a selection draft's unfilled fields out rather than nulling them", () => {
-    // A save replaces the record, so it states every field. A selection only
-    // reports work in progress: a field nobody has reached is not a field
-    // somebody cleared, and the server echoes back what it was sent.
+  it("tells the change rules a cleared field is empty", () => {
+    // Clearing a product is a change a rule reads: the server lays these
+    // values over the stored record, so a field left out would be read as
+    // the stored product instead.
     expect(
-      referenceSelectionDraft(invoiceLineForm, formDraft(invoiceLineForm)),
-    ).toEqual({ taxable: false })
+      changeRuleDraft(invoiceLineForm, { ...formDraft(invoiceLineForm), product: "" }),
+    ).toMatchObject({ product: null })
+    // A field the draft never held is not one somebody cleared.
+    expect(changeRuleDraft(invoiceLineForm, {})).toEqual({})
+  })
+
+  it("takes the rules' answer back as the form holds values", () => {
+    expect(
+      draftValues(invoiceLineForm, {
+        description: null,
+        quantity: "2.000",
+        taxable: true,
+        not_on_the_form: "x",
+      }),
+    ).toEqual({ description: "", quantity: "2.000", taxable: true })
   })
 })
 

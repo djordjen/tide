@@ -594,7 +594,7 @@ used by record/action facades consumed by Textual. Run `tide run
 applications/invoicing --api-url http://127.0.0.1:8000`; the TUI compiles
 presentation metadata locally but performs browse, structured filter/sort,
 lookup selection, create/update, and actions through HTTP. A remote client
-reuses this boundary for browse queries, forms, reference selection, and nested
+reuses this boundary for browse queries, forms, change rules, and nested
 **Save & Select** creation. Its InvoiceLine editor sends sanitized nested
 collection input through the ordinary Invoice create/update contract; no
 renderer-only mutation route is introduced. A `stale_version` response causes
@@ -1000,11 +1000,20 @@ Compiler-approved reference editors add a bounded lookup subset to that same
 manifest: target resource/query paths, readable display columns, declared
 search fields, identity field, allowed operations, and an optional authorized
 create form. Web searches through the ordinary structured query routes and
-then posts the parent draft plus selected identity to
-`/_tide/reference-selection`. Declarative selection assignments, protected
-target values, and field-write permission remain server-owned. Nested
-**Save & Select** first creates the independent target record through its
-generated route and only then applies it to the preserved parent draft.
+puts the chosen identity in the draft; what the choice fills is a change rule.
+Nested **Save & Select** first creates the independent target record through
+its generated route and only then chooses it in the preserved parent draft.
+
+A form field the manifest marks `sets_off_rules` asks `POST /_tide/on-change`
+what else the record changes to: `{"entity", "field", "values", "identity"?}`
+-- the record as the form holds it, laid over the stored record `identity`
+names or over what a new one starts with -- and, for a line, the owner's
+`entity`/`values`/`identity` with `"collection"` and the `"line"` as edited
+(its key, when stored, so the server reads the rest of it). The answer is
+`{"values": {...}}`: the fields the rules set, as the caller may read them.
+Nothing is stored. The record's create-or-update grant decides, and the
+field must be one the caller may write; an unknown entity or collection is
+404, an undecodable value 400.
 
 What a new record starts with is asked of `POST /_tide/new-record` with
 `{"entity": ...}`, and a new line's with `{"entity": owner, "collection":

@@ -36,9 +36,9 @@ describe("a reference control", () => {
   })
 
   it("clears an optional reference and leaves a required one alone", async () => {
-    const onApplyValues = vi.fn()
+    const onChange = vi.fn()
     const user = userEvent.setup()
-    renderEditor({ views, onApplyValues })
+    renderEditor({ views, onChange })
 
     // Customer is required: emptying it could only manufacture a refusal,
     // so the control does not offer to.
@@ -46,14 +46,16 @@ describe("a reference control", () => {
       screen.queryByRole("button", { name: "Clear Customer" }),
     ).toBeNull()
 
+    // Clearing is the person's edit like any other, so a change rule
+    // watching the field hears of it.
     await user.click(screen.getByRole("button", { name: "Clear Agent" }))
-    expect(onApplyValues).toHaveBeenCalledWith({ agent: null })
+    expect(onChange).toHaveBeenCalledWith("agent", null)
   })
 })
 
 function renderEditor(options: {
   views: TidePresentationManifest["views"]
-  onApplyValues?: (values: Record<string, unknown>) => void
+  onChange?: (name: string, value: unknown) => void
 }) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
@@ -66,8 +68,8 @@ function renderEditor(options: {
         editableFields={new Set(["customer", "agent"])}
         errors={{}}
         disabled={false}
-        onChange={vi.fn()}
-        onApplyValues={options.onApplyValues ?? vi.fn()}
+        onChange={options.onChange ?? vi.fn()}
+        onApplyValues={vi.fn()}
       />
     </QueryClientProvider>,
   )
@@ -119,7 +121,6 @@ function referenceLookup(field: string, entity: string) {
     target_entity: entity,
     resource_path: "/api/v1/records",
     query_path: "/api/v1/records/_query",
-    selection_path: "/api/v1/_tide/reference-selection",
     identity_field: "id",
     columns: [plainColumn],
     search_fields: ["code"],

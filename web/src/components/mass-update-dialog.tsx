@@ -26,11 +26,11 @@ import type {
 /**
  * One field and one value for the selected rows, answered row by row.
  *
- * Scalar fields only, exactly like the terminal's dialog: a mass-assigned
- * reference would skip the `on_select` assignments a hand pick applies, so
- * offering it as a click-path would quietly produce rows a person's pick
- * would have filled differently; and a staged file claims exactly once.
- * The service door accepts both -- the dialogs abstain.
+ * Scalar fields only, exactly like the terminal's dialog. References were
+ * held out because a mass-assigned one skipped what a hand pick filled;
+ * that is gone -- change rules run in every save -- but offering a picker
+ * here is a feature of its own, not yet asked for. A staged file claims
+ * exactly once. The service door accepts both -- the dialogs abstain.
  */
 const MASS_ASSIGNABLE_TYPES = new Set([
   "boolean",

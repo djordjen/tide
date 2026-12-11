@@ -317,19 +317,33 @@ class TideMassUpdateResult(BaseModel):
     refused: int
 
 
-class TideReferenceSelectionInput(BaseModel):
-    """A partial draft and selected reference identity for server-side assignment."""
+class TideChangeInput(BaseModel):
+    """One field of a record being edited has changed: what else does?
+
+    ``values`` is the record as its form holds it, laid over the stored
+    record named by ``identity`` -- or, without one, over what a new record
+    starts with. Naming one of the record's own ``collection`` asks about a
+    ``line`` of it, whose ``field`` changed; ``entity`` stays the owner's.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     entity: str = Field(min_length=1)
     field: str = Field(min_length=1)
-    values: dict[str, Any]
-    identity: Any
+    values: dict[str, Any] = Field(default_factory=dict)
+    identity: Any = None
+    collection: str | None = Field(default=None, min_length=1)
+    line: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def a_line_names_its_collection(self) -> TideChangeInput:
+        if (self.collection is None) != (self.line is None):
+            raise ValueError("a line and its collection are named together")
+        return self
 
 
-class TideReferenceSelectionResult(BaseModel):
-    """The secured writable draft values after declarative assignments."""
+class TideChangeResult(BaseModel):
+    """The fields the change rules set, as the caller may read them."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -676,7 +690,6 @@ class TidePresentationLookup(BaseModel):
     target_entity: str = Field(min_length=1)
     resource_path: str = Field(pattern=r"^/")
     query_path: str = Field(pattern=r"^/")
-    selection_path: str = Field(pattern=r"^/")
     identity_field: str = Field(min_length=1)
     columns: tuple[TidePresentationColumn, ...] = Field(min_length=1)
     search_fields: tuple[str, ...] = Field(min_length=1)
@@ -709,6 +722,9 @@ class TidePresentationFormField(TidePresentationColumn):
     writable: bool = False
     lookup: TidePresentationLookup | None = None
     required: bool = False
+    sets_off_rules: bool = False
+    """A change rule runs when this field changes: the form asks
+    ``/_tide/on-change`` what else the record changes to."""
     help: str | None = None
     max_length: int | None = Field(default=None, ge=1)
     choices: tuple[str, ...] = ()

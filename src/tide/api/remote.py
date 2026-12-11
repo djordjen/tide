@@ -405,19 +405,24 @@ class RemoteRecordsService:
                     return tuple(matches.values())
         return tuple(matches.values())
 
-    def apply_reference_selection(
+    def preview_change(
         self,
         entity_name: str,
         field_name: str,
         values: Mapping[str, Any],
-        identity: Any,
         _context: RequestContext,
+        *,
+        identity: Any = None,
+        collection: str | None = None,
+        line: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        return self.client.apply_reference_selection(
+        return self.client.preview_change(
             entity_name,
             field_name,
             values,
-            identity,
+            identity=identity,
+            collection=collection,
+            line=line,
         )
 
     def commit(

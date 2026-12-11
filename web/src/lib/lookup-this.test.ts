@@ -61,7 +61,6 @@ function lookup(paths: string[] | null): TidePresentationLookup {
     target_entity: "tp.Target",
     resource_path: "/api/v1/targets",
     query_path: "/api/v1/targets/_query",
-    selection_path: "/api/v1/things/_select",
     identity_field: "id",
     columns: [],
     search_fields: ["name"],

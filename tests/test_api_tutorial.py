@@ -74,6 +74,7 @@ def test_api_tutorial_runs_against_the_in_process_generated_server() -> None:
     assert result.concurrency_error_code == "stale_version"
     assert result.audit_correlation_id
     assert result.report_filename == "invoice-INV-2026-0010"
+    assert "Choosing CONS fills description = Consulting hour, unit_price = 85.00." in output
     assert any("rejected an invalid date" in line for line in output)
     assert any("rejected the stale ETag" in line for line in output)
     assert any("replayed safely" in line for line in output)

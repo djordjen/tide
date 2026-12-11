@@ -62,10 +62,12 @@ def test_invoicing_fixture_compiles_to_immutable_model() -> None:
     )
     product_reference = model.entity("sales.InvoiceLine").field("product")
     assert product_reference.metadata["lookup_view"] == "catalog.Product.lookup"
-    assert product_reference.metadata["on_select"]["assign"]["unit_price"] == {
-        "from": "unit_price",
-        "overwrite": "always",
-    }
+    assert model.entity("sales.InvoiceLine").metadata["on_change"] == (
+        {
+            "when": ("product",),
+            "set": {"description": "product.name", "unit_price": "product.unit_price"},
+        },
+    )
     assert model.entity("sales.InvoiceLine").field("quantity").metadata[
         "edit_mask"
     ] == "0.000"
@@ -380,9 +382,6 @@ def test_lookup_editor_and_selection_assignments_are_validated(tmp_path: Path) -
                 '    type: reference',
                 '    target: demo.Product',
                 '    lookup_view: demo.Product.browse',
-                '    on_select:',
-                '      assign:',
-                '        unit_price: {from: name}',
             ]
         ),
         encoding="utf-8",
@@ -419,7 +418,7 @@ def test_lookup_editor_and_selection_assignments_are_validated(tmp_path: Path) -
         compile_project(project)
 
     codes = {diagnostic.code for diagnostic in caught.value.diagnostics}
-    assert {"TIDE219", "TIDE238", "TIDE239", "TIDE241", "TIDE242"} <= codes
+    assert {"TIDE238", "TIDE239", "TIDE241", "TIDE242"} <= codes
     layout_messages = {
         diagnostic.message
         for diagnostic in caught.value.diagnostics

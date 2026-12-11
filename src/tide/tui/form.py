@@ -41,6 +41,7 @@ from tide.compiler.normalized import (
     collection_is_associated,
     field_is_writable,
     line_field_is_editable,
+    sets_off_change_rule,
 )
 from tide.compiler.expressions import expression_paths
 from tide.data import QuerySpec
@@ -515,6 +516,10 @@ class RecordEditScreen(Screen[Any]):
         # reads the record (`$this`) is asked again only when that changed.
         self._reference_asked: dict[tuple[str, str], tuple[tuple[str, Any], ...]] = {}
         self._refreshing_options = False
+        # What the change rules last saw of each field that sets one off, by
+        # (collection, field): a value a record or a line was loaded with,
+        # or one the rules put there, is not a change of the person's.
+        self._rule_seen: dict[tuple[str | None, str], Any] = {}
         self._reference_records: dict[str, dict[Any, dict[str, Any]]] = {}
         self._editors: dict[str, Editor] = {}
         self._pending_conflict: RecordConflict | None = None
@@ -737,6 +742,7 @@ class RecordEditScreen(Screen[Any]):
             table.zebra_stripes = True
             self._request_related_page(related)
         self._update_actions()
+        self._note_rule_values(None)
         first_editor = next(
             (editor for editor in self._editors.values() if not editor.disabled),
             None,
@@ -779,6 +785,11 @@ class RecordEditScreen(Screen[Any]):
             event.stop()
             self.focus_next()
 
+    def on_input_blurred(self, event: Input.Blurred) -> None:
+        # A typed value is finished when the person leaves it: asking on
+        # every keystroke would answer for numbers nobody meant.
+        self._ask_change_rules(event.input.id)
+
     def on_lookup_field_open_requested(
         self,
         event: LookupField.OpenRequested,
@@ -790,6 +801,7 @@ class RecordEditScreen(Screen[Any]):
         # A reference chosen may be what another picker's filter reads.
         if event.select.has_class("editable-value"):
             self._refresh_dependent_options()
+            self._ask_change_rules(event.select.id)
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         pane = self._pane_for_widget(event.data_table.id)
@@ -1180,6 +1192,7 @@ class RecordEditScreen(Screen[Any]):
                 value,
             )
             editor.disabled = not editable or field_name in locked
+        self._note_rule_values(pane)
         self._refresh_dependent_options()
         self._update_actions()
 
@@ -1567,51 +1580,89 @@ class RecordEditScreen(Screen[Any]):
     ) -> None:
         if selected is None or field.target_entity is None:
             return
-        entity = self.entity if pane is None else pane.entity
+        if pane is not None and pane.selected is None:
+            return
         target = self.model.entity(field.target_entity)
         identity = selected[_primary_key(target)]
+        if identity is PROTECTED:
+            self._set_message("That record cannot be chosen: its key is not readable.")
+            return
+        editor.set_selection(identity, _record_title(target, selected))
+        self._ask_change_rules(editor.id)
+        self._refresh_dependent_options()
+        self._set_message(f"{_record_title(target, selected)} selected.")
+
+    def _note_rule_values(self, pane: _CollectionPane | None) -> None:
+        """Take what the editors hold now as what the change rules have seen."""
+
+        entity = self.entity if pane is None else pane.entity
         editors = self._editors if pane is None else pane.editors
-        if pane is None:
-            draft = deepcopy(self.session.values)
-        else:
-            if pane.selected is None:
-                return
-            draft = deepcopy(pane.lines[pane.selected])
-        for name, draft_editor in editors.items():
-            draft[name] = _editor_value(entity.field(name), draft_editor)
+        for name, editor in editors.items():
+            if sets_off_change_rule(entity, name):
+                self._rule_seen[(None if pane is None else pane.name, name)] = (
+                    _editor_value(entity.field(name), editor)
+                )
+
+    def _ask_change_rules(self, widget_id: str | None) -> None:
+        """Ask the server what else changes, now a field a rule watches did.
+
+        Only the editors' values travel, beside the record's key: the server
+        lays them over the stored record -- or over what a new one starts
+        with -- and answers the fields its rules set, which land in their
+        editors. The save works the same rules out again, so a field the
+        form does not show is the save's to fill.
+        """
+
+        prefix, collection, field_name = _editor_identity(widget_id)
+        pane = self.collections.get(collection or "") if prefix == "line" else None
+        if prefix not in {"field", "line"} or (prefix == "line" and pane is None):
+            return
+        if pane is not None and pane.selected is None:
+            return
+        entity = self.entity if pane is None else pane.entity
+        editors = self._editors if pane is None else pane.editors
+        editor = editors.get(field_name)
+        if editor is None or not sets_off_change_rule(entity, field_name):
+            return
+        field = entity.field(field_name)
+        value = _editor_value(field, editor)
+        key = (None if pane is None else pane.name, field_name)
+        # Opening the record and selecting a line note every watched field,
+        # so what was loaded -- or what the rules set -- is never a change.
+        if key in self._rule_seen and self._rule_seen[key] == value:
+            return
+        self._rule_seen[key] = value
+        if not _parsed(field, value):
+            return
+        line: dict[str, Any] | None = None
+        if pane is not None and pane.selected is not None:
+            line = _editor_draft(pane.entity, pane.editors)
+            line_key = _primary_key(pane.entity)
+            stored_key = pane.lines[pane.selected].get(line_key)
+            if stored_key is not None:
+                line[line_key] = stored_key
         try:
-            updated = self.records.apply_reference_selection(
-                entity.name,
-                field.name,
-                draft,
-                identity,
+            changed = self.records.preview_change(
+                self.entity.name,
+                field_name,
+                _editor_draft(self.entity, self._editors),
                 self.context,
+                identity=None if self.session.is_new else self.session.identity,
+                collection=None if pane is None else pane.name,
+                line=line,
             )
         except TideRuntimeError as error:
-            self._show_error(error, prefix="Lookup selection failed")
+            self._show_error(error, prefix="Working out the change failed")
             return
-
-        assigned = {field.name, *field.metadata.get("on_select", {}).get("assign", {})}
-        for name in assigned:
-            destination_editor = editors.get(name)
-            if destination_editor is None:
+        for name, new_value in changed.items():
+            target_editor = editors.get(name)
+            if target_editor is None:
                 continue
-            display = (
-                _record_title(target, selected)
-                if name == field.name and isinstance(destination_editor, LookupField)
-                else None
-            )
-            self._set_editor_value(
-                entity.field(name),
-                destination_editor,
-                updated.get(name),
-                display=display,
-            )
-        _preview_computed_fields(entity, updated)
-        self._refresh_dependent_options()
-        self._set_message(
-            f"{_record_title(target, selected)} selected; initial values applied."
-        )
+            if sets_off_change_rule(entity, name):
+                self._rule_seen[(key[0], name)] = new_value
+            self._set_editor_value(entity.field(name), target_editor, new_value)
+        if changed:
+            self._refresh_dependent_options()
 
     def _set_editor_value(
         self,
@@ -2377,6 +2428,35 @@ def _editor_value(field: NormalizedField, editor: Editor) -> Any:
     if isinstance(editor, LookupField):
         return editor.value
     return parse_editor_text(field, editor.value)
+
+
+_TYPED_FIELDS = frozenset(
+    {"date", "datetime", "time", "duration", "integer", "decimal", "uuid"}
+)
+
+
+def _parsed(field: NormalizedField, value: Any) -> bool:
+    """Whether a typed editor's value means something yet.
+
+    A value that does not parse stays the text it was; the save names it,
+    and nothing is worked out from it before then.
+    """
+
+    return not (isinstance(value, str) and field.metadata["type"] in _TYPED_FIELDS)
+
+
+def _editor_draft(
+    entity: NormalizedEntity, editors: Mapping[str, Editor]
+) -> dict[str, Any]:
+    """What a form's editors hold, as far as it parses."""
+
+    draft: dict[str, Any] = {}
+    for name, editor in editors.items():
+        field = entity.field(name)
+        value = _editor_value(field, editor)
+        if _parsed(field, value):
+            draft[name] = value
+    return draft
 
 
 def parse_editor_text(field: NormalizedField, raw: str) -> Any:

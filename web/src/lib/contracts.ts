@@ -224,7 +224,6 @@ export interface TidePresentationLookup {
   target_entity: string
   resource_path: string
   query_path: string
-  selection_path: string
   identity_field: string
   columns: TidePresentationColumn[]
   search_fields: string[]
@@ -252,6 +251,13 @@ export interface TidePresentationFormField
   writable: boolean
   lookup?: TidePresentationLookup | null
   required: boolean
+  /**
+   * A change rule runs when this field changes: the form asks
+   * `/_tide/on-change` what else the record changes to. Optional because
+   * an older server never says it -- and a form that does not ask still
+   * saves right, since the save works the rules out.
+   */
+  sets_off_rules?: boolean
   help: string | null
   max_length: number | null
   choices: string[]
@@ -704,10 +710,6 @@ export interface TideRecordPage {
   next_cursor: string | null
   /** Whole-filtered-set answers; null or absent when the query asked for none. */
   summaries?: TideSummaryValue[] | null
-}
-
-export interface TideReferenceSelectionResult {
-  values: Record<string, unknown>
 }
 
 export interface TideQueryInput {

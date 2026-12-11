@@ -109,21 +109,9 @@ it("searches a metadata lookup and creates a related record with Save & Select",
         nextCustomerId += 1
         return jsonResponse(created, { status: 201 })
       }
-      if (url.endsWith("/_tide/reference-selection")) {
-        const body = JSON.parse(String(init?.body)) as {
-          entity: string
-          field: string
-          values: Record<string, unknown>
-          identity: number
-        }
-        selections.push(body)
-        const refusal = selectionWireRefusal(body.entity, body.values)
-        if (refusal) {
-          return refusal
-        }
-        return jsonResponse({
-          values: { ...body.values, customer: body.identity },
-        })
+      if (url.endsWith("/_tide/on-change")) {
+        selections.push(JSON.parse(String(init?.body)))
+        return jsonResponse({ values: {} })
       }
       const customerMatch = /\/customers\/(\d+)$/.exec(url)
       if (customerMatch && init?.method === "GET") {
@@ -175,16 +163,9 @@ it("searches a metadata lookup and creates a related record with Save & Select",
   expect(
     (await screen.findAllByText("NORTH - Northwind Trade")).length,
   ).toBeGreaterThan(0)
-  expect(selections[0]).toMatchObject({
-    entity: "sales.Invoice",
-    field: "customer",
-    identity: 2,
-    values: {
-      invoice_date: "2026-07-29",
-      currency: "EUR",
-      customer: 1,
-    },
-  })
+  // No change rule watches the customer: choosing one is the person's
+  // edit alone, and nothing is asked of the server.
+  expect(selections).toEqual([])
   await user.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() => expect(invoiceUpdates).toEqual([{ customer: 2 }]))
 
@@ -222,11 +203,7 @@ it("searches a metadata lookup and creates a related record with Save & Select",
     (await screen.findAllByText("MORA - Mora Trade")).length,
   ).toBeGreaterThan(0)
   expect(screen.getByText("Demo line")).toBeInTheDocument()
-  expect(selections.at(-1)).toMatchObject({
-    entity: "sales.Invoice",
-    field: "customer",
-    identity: 3,
-  })
+  expect(selections).toEqual([])
   await user.click(screen.getByRole("button", { name: "Save" }))
   await waitFor(() =>
     expect(invoiceUpdates).toEqual([{ customer: 2 }, { customer: 3 }]),
@@ -319,23 +296,26 @@ it("saves Invoice line drafts and Product Save & Select as one parent update", a
         nextProductId += 1
         return jsonResponse(created, { status: 201 })
       }
-      if (url.endsWith("/_tide/reference-selection")) {
+      if (url.endsWith("/_tide/on-change")) {
         const body = JSON.parse(String(init?.body)) as {
           entity: string
           field: string
           values: Record<string, unknown>
-          identity: number
+          collection: string
+          line: Record<string, unknown>
         }
         selections.push(body)
-        const refusal = selectionWireRefusal(body.entity, body.values)
+        const refusal =
+          selectionWireRefusal(body.entity, body.values) ??
+          selectionWireRefusal("sales.InvoiceLine", body.line)
         if (refusal) {
           return refusal
         }
-        const selected = products.get(body.identity)
+        // The line's rule: the product chosen fills its description and
+        // price.
+        const selected = products.get(Number(body.line.product))
         return jsonResponse({
           values: {
-            ...body.values,
-            product: body.identity,
             description: selected?.name,
             unit_price: selected?.unit_price,
           },
@@ -396,13 +376,23 @@ it("saves Invoice line drafts and Product Save & Select as one parent update", a
     }),
   )
 
-  expect(selections.at(-1)).toMatchObject({
-    entity: "sales.InvoiceLine",
+  // The line asks through its invoice, naming the stored line by its key
+  // so the server reads the rest of it.
+  expect(selections.at(-1)).toEqual({
+    entity: "sales.Invoice",
     field: "product",
-    identity: 3,
+    // As the record's address carries it; the server reads it as the key.
+    identity: "1",
     values: {
+      invoice_date: "2026-07-29",
+      currency: "EUR",
+      customer: 1,
+    },
+    collection: "lines",
+    line: {
+      id: 10,
       line_number: 1,
-      product: 1,
+      product: 3,
       description: "Demo line",
       quantity: "1.000",
       unit_price: "100.00",
@@ -1112,6 +1102,7 @@ const SELECTION_WIRE_TYPES: Record<
     customer: "number",
   },
   "sales.InvoiceLine": {
+    id: "number",
     line_number: "number",
     description: "string",
     quantity: "string",
@@ -1146,7 +1137,7 @@ function badRequest(detail: string): Response {
   return jsonResponse(
     {
       code: "invalid_request",
-      message: `reference-selection payload is invalid: ${detail}`,
+      message: `on-change payload is invalid: ${detail}`,
     },
     { status: 400 },
   )
@@ -1339,7 +1330,6 @@ const lookup = {
   target_entity: "crm.Customer",
   resource_path: "/api/v1/customers",
   query_path: "/api/v1/customers/_query",
-  selection_path: "/api/v1/_tide/reference-selection",
   identity_field: "id",
   columns: [
     { ...plainColumn, name: "code", label: "Code" },
@@ -1360,7 +1350,6 @@ const productLookup = {
   target_entity: "catalog.Product",
   resource_path: "/api/v1/products",
   query_path: "/api/v1/products/_query",
-  selection_path: "/api/v1/_tide/reference-selection",
   identity_field: "id",
   columns: [
     { ...plainColumn, name: "code", label: "Code" },
@@ -1574,6 +1563,7 @@ const invoiceForm = {
           writable: true,
           lookup: productLookup,
           required: true,
+          sets_off_rules: true,
         },
         quantity: {
           ...baseField,

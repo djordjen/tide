@@ -165,9 +165,9 @@ defines one.
 A reference must opt into `editor: lookup` and resolve a lookup view whose
 target is list-accessible to the authenticated principal. The renderer shows
 its readable columns and debounces search across the declared search fields.
-Choosing a row does not assign it locally: the renderer calls the shared
-reference-selection endpoint so `on_select` defaults, field-write
-authorization, and protected source values remain server-owned.
+Choosing a row puts it in the draft; what the choice fills is the entity's
+change rules, which the renderer asks the server about
+(`POST /_tide/on-change`) and the save works out again.
 
 When the reference configuration declares `allow_create: true`, resolves a
 target form, and the session advertises target create access, **New** opens
@@ -179,10 +179,9 @@ InvoiceLine.
 The inline-collection contract resolves the collection field, target entity,
 inline view, table columns, editor rows, actions, nested draft operations, and
 writable fields. The editor follows metadata row placement, and
-Add/Apply/Remove remain explicit local-draft operations. Product selection goes
-through the shared server reference-selection endpoint, so Description and Unit
-Price assignments use the same authorization and `on_select` semantics as
-Textual and API clients.
+Add/Apply/Remove remain explicit local-draft operations. Choosing a Product
+asks the server's change rules through the line's owner, so Description and
+Unit Price are filled by the same rule the terminal, REST and MCP saves run.
 
 Applying a line evaluates stored computed fields locally for a non-authoritative
 line/Invoice total preview. Final Save applies the selected line, includes
@@ -266,18 +265,19 @@ and an observed ETag is returned through `If-Match`.
 
 For a scalar reference configured with `editor: lookup`, the safe manifest
 projects the compiler-approved lookup view, readable columns, declared
-search fields, target/query/selection paths, bounded page size, and optional
-authorized create form. Web uses the ordinary structured query API, then calls
-the server reference-selection operation so declarative assignments and
-protected values are not interpreted in React. Nested **Save & Select** creates
-the target independently and applies it to the preserved parent draft.
+search fields, target/query paths, bounded page size, and optional
+authorized create form. Web uses the ordinary structured query API and puts
+the chosen identity in the draft; a field marked `sets_off_rules` asks the
+server's change rules, so no rule is interpreted in React. Nested
+**Save & Select** creates the target independently and chooses it in the
+preserved parent draft.
 
 An editable Web collection requires the same compiler-resolved inline view,
 writable parent collection field, readable child identity, target nested
 create/update capability, and writable child fields as the terminal renderer.
 The safe projection includes ordered editor groups and Add/Apply/Remove actions,
-but no workflow or computed expressions. Product selection uses the same
-server reference-selection operation, while the full child replacement is
+but no workflow or computed expressions. Product selection asks the same
+server change rules, while the full child replacement is
 sent only in one ETag-protected parent mutation. Computed line and Invoice
 totals are authoritative after that save. Domain actions and three-way
 conflict resolution follow the shared contracts described above.
@@ -501,8 +501,8 @@ fields:
 The compiler requires the create view to be a form for the referenced entity.
 At runtime, **New** is available only when the current principal has entity
 create access. **Save & Select** commits the independent lookup record, closes
-the nested form and lookup, selects the new reference, and applies the normal
-`on_select` assignments. Cancelling the parent draft does not remove the newly
+the nested form and lookup, and selects the new reference, which sets off the
+parent's change rules like any choice. Cancelling the parent draft does not remove the newly
 created master record.
 
 ## Semantic formats

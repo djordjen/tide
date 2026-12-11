@@ -199,7 +199,7 @@ test("keeps the warning panel on screen at phone width", async ({ page }) => {
   const products = page.getByRole("dialog", { name: "Select Product" })
   await products.getByRole("row", { name: /CONS/ }).click()
   await products.getByRole("button", { name: "Select" }).click()
-  // The selection assignments arrive by a server round trip; wait on the
+  // What the product fills arrives by a server round trip; wait on the
   // value, not on the dialog's closing. Save reads whatever has landed,
   // and a row still missing its price fails client validation SILENTLY --
   // no request, no panel -- which is how this test flaked on a loaded

@@ -20,13 +20,13 @@ from tide.api.contracts import (
     TideLookupSourceInput,
     TideNamedFilterRef,
     TideMassUpdateResult,
+    TideChangeInput,
+    TideChangeResult,
     TideNewRecord,
     TideNewRecordInput,
     TidePresentationManifest,
     TideQueryInput,
-    TideReferenceSelectionInput,
     TideRelatedSource,
-    TideReferenceSelectionResult,
     TideReportDocument,
     TideSessionInfo,
     TideSortInput,
@@ -460,39 +460,48 @@ class TideApiClient:
             values.append((decoded, display))
         return DistinctValues(values=tuple(values), truncated=truncated)
 
-    def apply_reference_selection(
+    def preview_change(
         self,
         entity_name: str,
         field_name: str,
         values: Mapping[str, Any],
-        identity: Any,
+        *,
+        identity: Any = None,
+        collection: str | None = None,
+        line: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Ask the server to apply declarative on-select assignments to a draft."""
+        """What else a record being edited changes to, now one field has:
+        the fields the server's change rules set. Nothing is stored."""
 
         entity = self.model.entity(entity_name)
-        request = TideReferenceSelectionInput(
+        subject = entity
+        if collection is not None:
+            subject = self.model.entity(str(entity.field(collection).target_entity))
+        request = TideChangeInput(
             entity=entity_name,
             field=field_name,
             values=_encode_draft(self.model, entity, values),
-            identity=_encode_generic(identity),
+            identity=(
+                _encode_field(self.model, _primary_key(entity), identity)
+                if identity is not None
+                else None
+            ),
+            collection=collection,
+            line=_encode_draft(self.model, subject, line) if line is not None else None,
         )
         response = self._request(
             "POST",
-            f"{self.base_path}/_tide/reference-selection",
+            f"{self.base_path}/_tide/on-change",
             expected=(200,),
-            json=request.model_dump(mode="json"),
+            json=request.model_dump(mode="json", exclude_none=True),
         )
         try:
-            result = TideReferenceSelectionResult.model_validate(
-                self._json_object(response)
-            )
+            result = TideChangeResult.model_validate(self._json_object(response))
         except ValidationError as error:
             raise TideApiContractError(
-                "server returned an invalid reference-selection result"
+                "server returned an invalid on-change answer"
             ) from error
-        updated = dict(values)
-        updated.update(_decode_draft(self.model, entity, result.values))
-        return updated
+        return _decode_draft(self.model, subject, result.values)
 
     def new_record(
         self, entity_name: str, collection: str | None = None

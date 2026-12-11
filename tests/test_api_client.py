@@ -110,17 +110,18 @@ def test_client_round_trips_types_mutations_versions_and_actions() -> None:
                 limit=3,
             ),
         )
-        selected_line = client.apply_reference_selection(
-            "sales.InvoiceLine",
+        selected_line = client.preview_change(
+            "sales.Invoice",
             "product",
-            {
+            {},
+            collection="lines",
+            line={
                 "line_number": 1,
                 "description": "",
                 "quantity": Decimal("1.000"),
                 "unit_price": Decimal("0.00"),
-                "product": None,
+                "product": 1,
             },
-            1,
         )
         report = client.build_report_for_record("sales.invoice", 1)
         summary = client.build_report("sales.summary")
@@ -192,9 +193,10 @@ def test_client_round_trips_types_mutations_versions_and_actions() -> None:
     assert len(filtered.records) == 3
     assert all(record["status"] == "draft" for record in filtered.records)
     assert filtered.records[0]["invoice_date"] >= filtered.records[1]["invoice_date"]
-    assert selected_line["product"] == 1
-    assert selected_line["description"] == "Consulting hour"
-    assert selected_line["unit_price"] == Decimal("85.00")
+    assert selected_line == {
+        "description": "Consulting hour",
+        "unit_price": Decimal("85.00"),
+    }
     assert report.report == "sales.invoice"
     assert report.suggested_filename == "invoice-INV-2026-0001"
     assert report.detail.rows[0][-1].text == "850.00"

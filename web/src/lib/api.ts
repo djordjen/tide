@@ -19,7 +19,6 @@ import type {
   TideRecord,
   TideRecordPage,
   TideRecordSnapshot,
-  TideReferenceSelectionResult,
   TideRelatedSource,
   TideReportDocument,
   TideAttachmentDownload,
@@ -52,6 +51,22 @@ interface TideErrorEnvelope {
 }
 
 export type { TideValidationIssue } from "@/lib/contracts"
+
+/**
+ * One field of a record being edited has changed (`POST /_tide/on-change`).
+ * `values` is the record as its form holds it, laid over the stored record
+ * `identity` names -- or over what a new one starts with. A line asks
+ * through its owner: `entity` and `values` stay the owner's, `collection`
+ * names the owner's collection and `line` the line as edited.
+ */
+export interface TideChangeQuestion {
+  entity: string
+  field: string
+  values: Record<string, unknown>
+  identity?: unknown
+  collection?: string
+  line?: Record<string, unknown>
+}
 
 export class TideApiError extends Error {
   readonly status: number
@@ -1001,26 +1016,28 @@ export class TideApi {
     )
   }
 
-  async applyReferenceSelection(
-    lookup: TidePresentationLookup,
-    values: Record<string, unknown>,
-    identity: unknown,
+  /**
+   * What else a record being edited changes to, now one field has: the
+   * fields its change rules set, as this caller may read them. Nothing is
+   * stored by asking.
+   */
+  async changeRules(
+    question: TideChangeQuestion,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const result = await this.request<TideReferenceSelectionResult>(
-      lookup.selection_path,
+    const answer = await this.request<{ values: Record<string, unknown> }>(
+      `${this.basePath}/_tide/on-change`,
       {
         method: "POST",
-        body: JSON.stringify({
-          entity: lookup.owner_entity,
-          field: lookup.field,
-          values,
-          identity,
-        }),
+        body: JSON.stringify(
+          Object.fromEntries(
+            Object.entries(question).filter(([, value]) => value !== undefined),
+          ),
+        ),
       },
       signal,
     )
-    return result.values
+    return answer.values
   }
 
   getReference(

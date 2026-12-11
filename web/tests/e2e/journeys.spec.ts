@@ -407,8 +407,8 @@ test("drafts an invoice through both lookups and posts it", async ({
   await products.getByRole("row", { name: /CONS/ }).click()
   await products.getByRole("button", { name: "Select" }).click()
 
-  // The server's `on_select` assignments came back and filled the line. This
-  // is the whole point of a selection round trip, and it is the assertion the
+  // The line's change rule ran on the server and filled the line. This is
+  // the whole point of asking while editing, and it is the assertion the
   // stubbed suite could not make.
   await expect(page.getByRole("textbox", { name: "Unit Price" })).toHaveValue(
     "85.00",
@@ -1218,7 +1218,7 @@ test("weighs a large-quantity warning and saves anyway", async ({ page }) => {
   const products = page.getByRole("dialog", { name: "Select Product" })
   await products.getByRole("row", { name: /CONS/ }).click()
   await products.getByRole("button", { name: "Select" }).click()
-  // The selection assignments arrive by a server round trip; a row still
+  // What the product fills arrives by a server round trip; a row still
   // missing its price at Save fails client validation silently.
   await expect(page.getByRole("textbox", { name: "Unit Price" })).toHaveValue(
     "85.00",

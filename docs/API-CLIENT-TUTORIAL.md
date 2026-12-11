@@ -79,6 +79,7 @@ Representative output is:
 Connected to TIDE Invoicing 0.1.0 as development:api (auditor, sales_clerk).
 Customer: ADRIA - Adria Consulting
 Product: CONS - Consulting hour (85.00)
+Choosing CONS fills description = Consulting hour, unit_price = 85.00.
 Validation example: rejected an invalid date with HTTP 422 (invalid_request).
 Created INV-2026-0010 with ETag "1".
 Updated currency to USD with ETag "2".
@@ -99,7 +100,7 @@ the original deterministic data.
 | --- | --- | --- |
 | `connect()` | `GET /api/v1/_tide/session` | Authenticates and verifies application/schema versions plus principal capabilities. |
 | `list_records(...)` | `GET /api/v1/customers` and `/products` | Applies server-side row and field security. |
-| `apply_reference_selection(...)` | `POST /api/v1/_tide/reference-selection` | Applies Product-driven Description and Unit Price defaults on the server. |
+| `preview_change(...)` | `POST /api/v1/_tide/on-change` | Answers what a line's Product change rule fills -- Description and Unit Price -- without storing anything. |
 | `create_record(...)` | `POST /api/v1/invoices` | Runs shared normalization, validation, authorization, numbering, and audit. |
 | `update_record(...)` | `PATCH /api/v1/invoices/{id}` | Requires the observed strong `ETag` as `If-Match`. |
 | `execute_action(...)` | `POST /api/v1/invoices/{id}/actions/post` | Requires `If-Match` and a caller-generated `Idempotency-Key`. |

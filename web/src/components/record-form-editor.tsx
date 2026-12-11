@@ -1,6 +1,7 @@
 import {
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -45,6 +46,12 @@ import {
   textEmphasisClass,
   type TideEmphasis,
 } from "@/lib/emphasis"
+import {
+  asksOnChange,
+  ChangeHost,
+  useChangeRules,
+  type TideChangeHost,
+} from "@/lib/change-rules"
 import { LookupScope, lookupThisValues } from "@/lib/lookup-this"
 import { referenceRecordHref } from "@/lib/reference-link"
 import {
@@ -53,7 +60,6 @@ import {
   isEditableForm,
   mutationPayload,
   normalizeNumericDraft,
-  referenceSelectionDraft,
   shiftIsoDate,
   validateFormDraft,
   type TideFormDraft,
@@ -117,6 +123,8 @@ export function RecordFormEditor({
   onApplyValues,
 }: RecordFormEditorProps) {
   const record = draft as TideRecord
+  // What the change rules set lands here, as the lookups' values used to.
+  const ask = useChangeRules(api, form, onApplyValues)
   const firstGroup = form.sections.findIndex(
     (section) => section.kind === "group",
   )
@@ -144,7 +152,7 @@ export function RecordFormEditor({
               index === firstGroup ? headingSuffix : undefined
             }
             onChange={onChange}
-            onApplyValues={onApplyValues}
+            ask={ask}
           />
         ) : null,
       )}
@@ -169,7 +177,7 @@ function EditorGroup({
   hidden,
   headingSuffix,
   onChange,
-  onApplyValues,
+  ask,
 }: {
   api: TideApi
   form: TideFormPresentation
@@ -187,8 +195,12 @@ function EditorGroup({
   hidden?: string[]
   headingSuffix?: string
   onChange: (name: string, value: unknown) => void
-  onApplyValues: (values: Record<string, unknown>) => void
+  /** Ask what else changes, now this field has (`on_change`). */
+  ask: (name: string, draft: TideFormDraft) => void
 }) {
+  // A typed field's value as the person entered it: what they leave it
+  // holding is the change, not each keystroke on the way.
+  const entered = useRef<Record<string, unknown>>({})
   return (
     <section>
       <h2 className={sectionCaptionClass}>
@@ -224,10 +236,44 @@ function EditorGroup({
               // disabled states, and a second meaning in the same place is
               // one a reader has to disambiguate.
               const emphasis = asEmphasis(appearance?.[name])
+              const askedOnLeave =
+                editable && field.sets_off_rules && !asksOnChange(field)
               return (
                 <div
                   key={name}
                   className={cn(fieldCellClass, !editable && fieldGroupClass)}
+                  onFocus={
+                    askedOnLeave
+                      ? (event) => {
+                          if (
+                            !event.currentTarget.contains(
+                              event.relatedTarget as Node | null,
+                            )
+                          ) {
+                            entered.current[name] = record[name]
+                          }
+                        }
+                      : undefined
+                  }
+                  onBlur={
+                    askedOnLeave
+                      ? (event) => {
+                          if (
+                            event.currentTarget.contains(
+                              event.relatedTarget as Node | null,
+                            ) ||
+                            !(name in entered.current)
+                          ) {
+                            return
+                          }
+                          const before = entered.current[name]
+                          delete entered.current[name]
+                          if (before !== record[name]) {
+                            ask(name, record)
+                          }
+                        }
+                      : undefined
+                  }
                 >
                   {editable ? (
                     <FieldEditor
@@ -244,8 +290,12 @@ function EditorGroup({
                       disabled={disabled}
                       idScope={idScope}
                       emphasis={emphasis}
-                      onChange={(value) => onChange(name, value)}
-                      onApplyValues={onApplyValues}
+                      onChange={(value) => {
+                        onChange(name, value)
+                        if (field.sets_off_rules && asksOnChange(field)) {
+                          ask(name, { ...record, [name]: value })
+                        }
+                      }}
                     />
                   ) : (
                     <>
@@ -308,7 +358,6 @@ function FieldEditor({
   idScope,
   emphasis,
   onChange,
-  onApplyValues,
 }: {
   api: TideApi
   form: TideFormPresentation
@@ -324,7 +373,6 @@ function FieldEditor({
   idScope?: string
   emphasis?: TideEmphasis
   onChange: (value: unknown) => void
-  onApplyValues: (values: Record<string, unknown>) => void
 }) {
   const id = formEditorId(form, field.name, idScope)
   const helpId = `${id}-help`
@@ -380,7 +428,7 @@ function FieldEditor({
         disabled={disabled}
         idScope={idScope}
         emphasis={emphasis}
-        onApplyValues={onApplyValues}
+        onChange={onChange}
       />
     )
   }
@@ -548,7 +596,7 @@ function ReferenceEditor({
   disabled,
   idScope,
   emphasis,
-  onApplyValues,
+  onChange,
 }: {
   api: TideApi
   form: TideFormPresentation
@@ -562,7 +610,7 @@ function ReferenceEditor({
   disabled: boolean
   idScope?: string
   emphasis?: TideEmphasis
-  onApplyValues: (values: Record<string, unknown>) => void
+  onChange: (value: unknown) => void
 }) {
   const [open, setOpen] = useState(false)
   const id = formEditorId(form, field.name, idScope)
@@ -614,7 +662,7 @@ function ReferenceEditor({
             className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
             aria-label={`Clear ${field.label}`}
             title={`Clear ${field.label}`}
-            onClick={() => onApplyValues({ [field.name]: null })}
+            onClick={() => onChange(null)}
           >
             <X />
           </Button>
@@ -670,8 +718,8 @@ function ReferenceEditor({
           lookup={lookup}
           draft={draft}
           onClose={() => setOpen(false)}
-          onSelected={(values) => {
-            onApplyValues(values)
+          onSelected={(identity) => {
+            onChange(identity)
             setOpen(false)
           }}
         />
@@ -695,7 +743,7 @@ function ReferenceLookupDialog({
   lookup: TidePresentationLookup
   draft: TideFormDraft
   onClose: () => void
-  onSelected: (values: Record<string, unknown>) => void
+  onSelected: (identity: unknown) => void
 }) {
   const queryClient = useQueryClient()
   const dialogRef = useRef<HTMLElement>(null)
@@ -752,14 +800,9 @@ function ReferenceLookupDialog({
       if (identity === null || identity === undefined) {
         throw new TideApiError("The selected record has no identity.")
       }
-      const values = await api.applyReferenceSelection(
-        lookup,
-        referenceSelectionDraft(form, draft),
-        identity,
-      )
-      return { identity, record, values }
+      return { identity, record }
     },
-    onSuccess: ({ identity, record, values }) => {
+    onSuccess: ({ identity, record }) => {
       if (form.fields[lookup.field]?.reference) {
         queryClient.setQueryData(
           [
@@ -770,7 +813,7 @@ function ReferenceLookupDialog({
           record,
         )
       }
-      onSelected(values)
+      onSelected(identity)
     },
     onError: (error) => {
       setSelectionError(
@@ -853,12 +896,9 @@ function ReferenceLookupDialog({
             api={api}
             form={createForm}
             forms={forms}
-            parentForm={form}
             lookup={lookup}
-            parentDraft={draft}
             onCancel={() => setCreating(false)}
-            onSelected={(record, values) => {
-              const identity = record[lookup.identity_field]
+            onSelected={(record, identity) => {
               queryClient.setQueryData(
                 [
                   "reference-display",
@@ -867,7 +907,7 @@ function ReferenceLookupDialog({
                 ],
                 record,
               )
-              onSelected(values)
+              onSelected(identity)
             }}
           />
         ) : (
@@ -1034,14 +1074,9 @@ interface NestedCreateProps {
   api: TideApi
   form: TideFormPresentation
   forms: TidePresentationManifest["forms"]
-  parentForm: TideFormPresentation
   lookup: TidePresentationLookup
-  parentDraft: TideFormDraft
   onCancel: () => void
-  onSelected: (
-    record: TideRecord,
-    values: Record<string, unknown>,
-  ) => void
+  onSelected: (record: TideRecord, identity: unknown) => void
 }
 
 function NestedCreate(props: NestedCreateProps) {
@@ -1093,15 +1128,19 @@ function NestedCreateForm({
   api,
   form,
   forms,
-  parentForm,
   lookup,
-  parentDraft,
   onCancel,
   onSelected,
   starts,
 }: NestedCreateProps & { starts: TideRecord }) {
   const [draft, setDraft] = useState<TideFormDraft>(() =>
     formDraft(form, starts),
+  )
+  // A record made from a picker is a new record of its own: its change
+  // rules run over it, not over the record the picker serves.
+  const changeHost = useMemo<TideChangeHost>(
+    () => ({ record: { entity: form.entity, form, draft } }),
+    [form, draft],
   )
   const [errors, setErrors] = useState<TideFormErrors>({})
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -1117,14 +1156,9 @@ function NestedCreateForm({
       if (identity === null || identity === undefined) {
         throw new TideApiError("The created record has no identity.")
       }
-      const values = await api.applyReferenceSelection(
-        lookup,
-        referenceSelectionDraft(parentForm, parentDraft),
-        identity,
-      )
-      return { record: saved.record, values }
+      return { record: saved.record, identity }
     },
-    onSuccess: ({ record, values }) => onSelected(record, values),
+    onSuccess: ({ record, identity }) => onSelected(record, identity),
     onError: (error) => {
       if (error instanceof TideApiError) {
         setSaveError(error.message)
@@ -1173,6 +1207,7 @@ function NestedCreateForm({
         {/* A record created from a picker is a record of its own: its
             pickers read it, not the record the picker serves. */}
         <LookupScope.Provider value={NO_SCOPE}>
+          <ChangeHost.Provider value={changeHost}>
           <RecordFormEditor
             api={api}
             form={form}
@@ -1196,6 +1231,7 @@ function NestedCreateForm({
               setDraft((current) => ({ ...current, ...values }))
             }
           />
+          </ChangeHost.Provider>
         </LookupScope.Provider>
       </div>
       <footer className="flex justify-end gap-2 border-t px-4 py-3">

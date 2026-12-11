@@ -467,8 +467,8 @@ Invoice headers now use that reference contract for Customer. The reference is
 one combobox-shaped well: the chosen value, then its controls on the trailing
 edge. The ellipsis picker opens a debounced multi-column table and searches
 every YAML-declared readable search field through ordinary structured REST
-queries; choosing a row calls `/_tide/reference-selection`, and React never
-implements `on_select` assignments. An open-record door beside it deep-links
+queries; choosing a row puts it in the draft, and what the choice fills is the
+server's change rules (`/_tide/on-change`) -- React implements none. An open-record door beside it deep-links
 the referenced record's own screen in a new tab — offered only when the
 capability-filtered manifest carries a browse view with a detail form for the
 target entity, so a person who may not see Customers simply gets no door. A

@@ -1597,25 +1597,6 @@ def _validate_entities(
                     (*field_path, "target"),
                 )
 
-            if field.on_select:
-                if field.type != "reference":
-                    _add(
-                        diagnostics,
-                        "TIDE219",
-                        "only reference fields may declare on_select assignments",
-                        document,
-                        (*field_path, "on_select"),
-                    )
-                elif field.target and field.target in entities:
-                    _validate_selection_assignments(
-                        entity,
-                        field_name,
-                        field,
-                        entities[field.target],
-                        document,
-                        diagnostics,
-                    )
-
             if field.type == "choice" and not field.choices:
                 _add(
                     diagnostics,
@@ -2118,70 +2099,6 @@ def _validate_value_map(
             )
         else:
             seen.append(item.value)
-
-
-def _validate_selection_assignments(
-    entity: EntitySource,
-    reference_name: str,
-    reference: FieldSource,
-    target: EntitySource,
-    document: SourceDocument,
-    diagnostics: list[Diagnostic],
-) -> None:
-    assert reference.on_select is not None
-    for destination_name, assignment in reference.on_select.assign.items():
-        path = (
-            "fields",
-            reference_name,
-            "on_select",
-            "assign",
-            destination_name,
-        )
-        destination = entity.fields.get(destination_name)
-        if destination is None:
-            _add(
-                diagnostics,
-                "TIDE219",
-                f"selection assignment targets unknown field {destination_name!r}",
-                document,
-                path,
-            )
-            continue
-        source = target.fields.get(assignment.source)
-        if source is None:
-            _add(
-                diagnostics,
-                "TIDE219",
-                f"selection assignment reads unknown field "
-                f"{reference.target}.{assignment.source}",
-                document,
-                (*path, "from"),
-            )
-            continue
-        if (
-            destination.primary_key
-            or destination.readonly
-            or destination.write != "normal"
-            or destination.computed is not None
-        ):
-            _add(
-                diagnostics,
-                "TIDE219",
-                f"selection assignment target {destination_name!r} is not writable",
-                document,
-                path,
-            )
-        if source.type != destination.type or (
-            source.type == "reference" and source.target != destination.target
-        ):
-            _add(
-                diagnostics,
-                "TIDE219",
-                f"selection assignment cannot copy {source.type} "
-                f"to {destination.type} field {destination_name!r}",
-                document,
-                (*path, "from"),
-            )
 
 
 def _validate_lookup_view(

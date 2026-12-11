@@ -40,6 +40,7 @@ from tide.compiler.normalized import (
     ResolvedView,
     collection_is_associated,
     line_field_is_editable,
+    sets_off_change_rule,
 )
 from tide.presentation import (
     FormLayoutSection,
@@ -815,6 +816,7 @@ def _form_field_contract(
             base_path=base_path,
         ),
         required=bool(metadata.get("required")),
+        sets_off_rules=writable and sets_off_change_rule(entity, field_name),
         help=str(metadata["help"]) if metadata.get("help") else None,
         max_length=(
             int(metadata["length"])
@@ -1019,7 +1021,6 @@ def _lookup_contract(
         target_entity=target.name,
         resource_path=root_path,
         query_path=f"{root_path}/_query",
-        selection_path=f"{base_path.rstrip('/')}/_tide/reference-selection",
         identity_field=_primary_key(target),
         columns=tuple(
             _column_contract(

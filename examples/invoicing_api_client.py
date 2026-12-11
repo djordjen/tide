@@ -84,18 +84,25 @@ def run_tutorial(
             f"({product['unit_price']})"
         )
 
-        line = client.apply_reference_selection(
-            "sales.InvoiceLine",
+        # What choosing the product fills, as a form is told while editing.
+        # Nothing is stored by asking; the save works the same rule out again,
+        # which is why the line below may leave both fields out.
+        filled = client.preview_change(
+            "sales.Invoice",
             "product",
-            {
-                "line_number": 1,
-                "product": None,
-                "description": "",
-                "unit_price": Decimal("0.00"),
-                "quantity": Decimal("1.000"),
-            },
-            product["id"],
+            {},
+            collection="lines",
+            line={"product": product["id"]},
         )
+        write(
+            f"Choosing {product['code']} fills "
+            f"{', '.join(f'{name} = {value}' for name, value in sorted(filled.items()))}."
+        )
+        line = {
+            "line_number": 1,
+            "product": product["id"],
+            "quantity": Decimal("1.000"),
+        }
         invoice_input = {
             "invoice_date": chosen_date,
             "customer": customer["id"],

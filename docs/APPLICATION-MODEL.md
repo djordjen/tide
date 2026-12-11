@@ -309,7 +309,8 @@ search: [code, name]
 compiler requires `create_view` to resolve to a form for the referenced entity;
 the runtime shows **New** only when the principal also has entity create access.
 Nested creation commits the referenced record independently, then returns it to
-the parent draft through the ordinary lookup-selection and `on_select` path.
+the parent draft as an ordinary choice, which sets off the parent's change
+rules like any other.
 
 A reference may declare which target rows are eligible to be chosen:
 
@@ -420,24 +421,20 @@ while the other rows stay open. A line not saved yet has nothing stored to keep
 and is not held to its fields' locks: what closes a collection to new lines,
 as a posted invoice's are, is the owner's own lock on the collection.
 
-A reference may copy secured target values into writable draft fields when a
-record is selected:
+Copying values from a chosen record is a [change rule](#change-rules), not
+something a picker does: it runs whichever door the save comes through.
 
 ```yaml
-product:
-  type: reference
-  target: catalog.Product
-  lookup_view: catalog.Product.lookup
-  on_select:
-    assign:
-      description: {from: name, overwrite: always}
-      unit_price: {from: unit_price, overwrite: always}
+on_change:
+  - when: [product]
+    set:
+      description: product.name
+      unit_price: product.unit_price
 ```
 
-`overwrite` is either `always` or `when_blank`. Assignments are type-checked at
-compile time and applied through `RecordsService`, including target-field read
-and draft-field write authorization. Copied values remain stored snapshots; an
-invoice line price does not change when the Product price changes later.
+The copies are the line's own: an invoice line price does not change when the
+Product price changes later. (`on_select: {assign: ...}` said this for the
+picker alone, and is refused now.)
 
 ## Defaults
 
@@ -517,6 +514,16 @@ and says which. A rule that cannot be worked out -- a division by zero --
 refuses it too, naming the field. A field a rule may fill can be left out of
 a REST or MCP input even when it is required; the save asks whether it is
 there after the rules have run.
+
+The browser's and the terminal's forms ask as the person edits
+(`POST /_tide/on-change`): a choice the moment it is made, a typed value when
+the person leaves it. The server runs the rules over the record as the form
+holds it -- laid over the stored record, or over what a new one starts with
+-- stores nothing, and answers the fields they set. There, the field just
+changed is the only one taken as the person's, as XAF's `OnChanged` answers
+at the moment: a voucher typed before the customer changed is cleared on the
+spot, and the save then finds it cleared. A new line's rules on its owner
+reference run at the save, not as the line is added.
 
 A rule is set off by a field the save stores, never a calculated field or a
 collection, and sets a field a person could change -- not one that sets it

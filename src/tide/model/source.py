@@ -199,15 +199,6 @@ SUMMARIZABLE_FIELD_TYPES: Mapping[str, frozenset[str]] = {
 }
 
 
-class SelectionAssignmentSource(SourceModel):
-    source: str = Field(alias="from", min_length=1)
-    overwrite: Literal["always", "when_blank"] = "always"
-
-
-class SelectionSource(SourceModel):
-    assign: dict[str, SelectionAssignmentSource]
-
-
 class EditMaskSource(SourceModel):
     regex: str = Field(min_length=1)
 
@@ -292,7 +283,6 @@ class FieldSource(SourceModel):
     on_delete: Literal["restrict", "cascade", "set_null"] | None = None
     lookup_view: str | None = None
     lookup_filter: str | None = None
-    on_select: SelectionSource | None = None
     order_by: str | None = None
     cascade: tuple[Literal["create", "update", "delete"], ...] = ()
     orphan_delete: bool = False

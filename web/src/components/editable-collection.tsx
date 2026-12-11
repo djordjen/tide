@@ -20,6 +20,7 @@ import {
   validateCollectionDrafts,
   type TideFormErrors,
 } from "@/lib/form-draft"
+import { ChangeHost, type TideChangeHost } from "@/lib/change-rules"
 import { LookupScope, type TideLookupScope } from "@/lib/lookup-this"
 import { cn } from "@/lib/utils"
 import { sectionCaptionClass } from "./form-field"
@@ -69,6 +70,31 @@ export function EditableCollection({
   )
   const [selectedIndex, setSelectedIndex] = useState<number | null>(
     rows.length > 0 ? 0 : null,
+  )
+  // A line's change rules read its owner as edited, so a line asks through
+  // the record it belongs to -- naming the row, so an answer that arrives
+  // after the person moved to another row is not applied to it.
+  const outerHost = useContext(ChangeHost)
+  const editedRow = selectedIndex === null ? null : rows[selectedIndex] ?? null
+  const keyField = section.identity_field ?? null
+  const editedKey =
+    keyField && editedRow ? editedRow[keyField] ?? null : null
+  const lineHost = useMemo<TideChangeHost>(
+    () =>
+      selectedIndex === null
+        ? {}
+        : {
+            record: outerHost.record,
+            line: {
+              collection: section.name,
+              index: selectedIndex,
+              key:
+                keyField && editedKey !== null
+                  ? { field: keyField, value: editedKey }
+                  : undefined,
+            },
+          },
+    [outerHost.record, section.name, selectedIndex, keyField, editedKey],
   )
   const [adding, setAdding] = useState(false)
   const [addError, setAddError] = useState<string | null>(null)
@@ -378,6 +404,7 @@ export function EditableCollection({
         // as one thing. Its group caption renders as the card's own band.
         <div className="mt-3 overflow-hidden rounded-lg border border-l-2 border-l-primary/55 bg-background shadow-xs">
           <LookupScope.Provider value={lineScope}>
+          <ChangeHost.Provider value={lineHost}>
           <RecordFormEditor
             api={api}
             form={form}
@@ -394,6 +421,7 @@ export function EditableCollection({
             }
             onApplyValues={updateSelected}
           />
+          </ChangeHost.Provider>
           </LookupScope.Provider>
         </div>
       ) : null}
