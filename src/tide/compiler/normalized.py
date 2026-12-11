@@ -204,6 +204,19 @@ def declares_default(field: NormalizedField) -> bool:
     return "default" in field.metadata or "default_expression" in field.metadata
 
 
+def set_by_change_rule(entity: NormalizedEntity, field_name: str) -> bool:
+    """Whether one of the entity's change rules may fill this field in a save.
+
+    Such a field may be left out of an input even when it is required: the
+    save asks whether it is there only after the rules have run.
+    """
+
+    return any(
+        field_name in rule.get("set", {})
+        for rule in entity.metadata.get("on_change") or ()
+    )
+
+
 def field_is_writable(field: NormalizedField, mode: str) -> bool:
     """Return whether metadata permits a field in this mutation input mode.
 

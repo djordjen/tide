@@ -193,6 +193,7 @@ validation rule and an appearance rule may use them freely.
 | `AddDays(d, n)` | `add_days(d, n)` |
 | `LocalDateTimeToday()`, `Today()` | `today()` |
 | `DateTime.Now`, `CurrentUserName()` in `AfterConstruction` | `now()`, `$principal` in a [default](APPLICATION-MODEL.md#defaults) |
+| `OnChanged(nameof(X))` setting other properties | a [change rule](APPLICATION-MODEL.md#change-rules): `on_change: [{when: [x], set: {...}}]` |
 | `LocalDateTimeThisWeek()` | `start_of_week(today())` |
 | `LocalDateTimeLastWeek()` | `add_days(start_of_week(today()), -7)` |
 | `DateDiffYear(a, b)` | `year(b) - year(a)` (XPO counts year boundaries too) |

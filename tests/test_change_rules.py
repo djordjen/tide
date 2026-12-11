@@ -1,0 +1,557 @@
+"""When these fields change, set those (XAF's OnChanged), at every save.
+
+An entity's `on_change:` rules run in the save -- the web, the terminal,
+REST, MCP, a mass update and an action all arrive there -- whenever a field
+a rule names under `when` differs from what is stored (ruled 2026-12-11,
+"L1 A": they absorb `on_select`). A rule's result can set off the next one.
+A rule never overwrites a field the save already changed -- the person's own
+edit, or an earlier rule's result -- nor a value an earlier rule worked
+from, which is what ends Discount <-> Total without the discount drifting.
+
+A rule is the model's, as a stored calculated field is: it reads the rows
+it walks to as stored. What it writes is written as the person saving: a
+field they may not change, or one a lock holds, refuses the save.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+
+from tide import compile_project
+from tide.data import InMemoryRepository, SQLAlchemyRepository
+from tide.diagnostics import CompilationFailed
+from tide.runtime import Channel, Principal, RequestContext
+from tide.runtime.errors import (
+    AuthorizationError,
+    ImmutableFieldError,
+    ValidationFailed,
+)
+from tide.services import RecordsService
+from tide.services.records import MassUpdateTarget
+
+TOKEN = "change-rules-token-0123456789abcdef"
+
+MANIFEST = (
+    'schema_version: "0.1"\n'
+    "application: {name: ChangeRules, version: 0.1.0}\n"
+    "database: {mode: managed}\n"
+    "model: {paths: [models]}\n"
+    "security: {paths: [security]}\n"
+)
+
+POLICIES = (
+    "permissions:\n"
+    "- tp.all\n"
+    "- tp.edit\n"
+    "- tp.view\n"
+    "roles:\n"
+    "  operator: {grants: [tp.all, tp.edit, tp.view]}\n"
+    "  clerk: {grants: [tp.edit, tp.view]}\n"
+    "field_policies:\n"
+    "- entity: tp.Attendance\n"
+    "  field: voucher\n"
+    "  write: tp.all\n"
+)
+
+GRANTS = (
+    "permissions: {list: tp.view, read: tp.view, create: tp.edit,"
+    " update: tp.edit, delete: tp.all}\n"
+)
+
+COMPANY = (
+    "entity: tp.Company\n"
+    "display: name\n"
+    + GRANTS
+    + "fields:\n"
+    "  id: {type: integer, primary_key: true}\n"
+    "  name: {type: string, length: 60, required: true}\n"
+    "  fee: {type: decimal, precision: 10, scale: 2}\n"
+)
+
+PARTICIPANT = (
+    "entity: tp.Participant\n"
+    "display: name\n"
+    + GRANTS
+    + "fields:\n"
+    "  id: {type: integer, primary_key: true}\n"
+    "  name: {type: string, length: 60, required: true}\n"
+    "  rank: {type: string, length: 20}\n"
+    "  company: {type: reference, target: tp.Company, storage: company_id}\n"
+)
+
+TOPIC = (
+    "entity: tp.Topic\n"
+    "display: name\n"
+    + GRANTS
+    + "fields:\n"
+    "  id: {type: integer, primary_key: true}\n"
+    "  name: {type: string, length: 60, required: true}\n"
+)
+
+ATTENDANCE = (
+    "entity: tp.Attendance\n"
+    "expose:\n"
+    "  rest:\n"
+    "    path: attendances\n"
+    "    operations: [list, get, create, update]\n"
+    + GRANTS
+    + "fields:\n"
+    "  id: {type: integer, primary_key: true}\n"
+    "  participant:\n"
+    "    {type: reference, target: tp.Participant, storage: participant_id,"
+    " required: true}\n"
+    "  customer:\n"
+    "    {type: reference, target: tp.Company, storage: customer_id, required: true}\n"
+    "  rank: {type: string, length: 20}\n"
+    "  contact: {type: string, length: 60}\n"
+    "  voucher: {type: string, length: 20}\n"
+    "  status: {type: string, length: 10, default: open}\n"
+    "  course_fee: {type: decimal, precision: 10, scale: 2}\n"
+    "  discount: {type: decimal, precision: 5, scale: 2, default: 0}\n"
+    "  total:\n"
+    "    type: decimal\n"
+    "    precision: 10\n"
+    "    scale: 2\n"
+    "    immutable_when: \"status == 'closed'\"\n"
+    "  hours: {type: integer}\n"
+    "  hours_fee: {type: decimal, precision: 10, scale: 2}\n"
+    "  remarks:\n"
+    "    type: collection\n"
+    "    target: tp.Remark\n"
+    "    inverse: attendance\n"
+    "    cascade: [create, update]\n"
+    "    orphan_delete: true\n"
+    "on_change:\n"
+    "- when: [participant]\n"
+    "  set:\n"
+    "    customer: participant.company\n"
+    "    rank: participant.rank\n"
+    "    contact: participant.company.name\n"
+    "- when: [customer]\n"
+    "  set:\n"
+    "    course_fee: customer.fee\n"
+    "    voucher: null\n"
+    "- when: [course_fee, discount]\n"
+    "  set:\n"
+    "    total: 'round(coalesce(course_fee, 0) - coalesce(course_fee, 0)"
+    " * coalesce(discount, 0) / 100, 2)'\n"
+    "- when: [total]\n"
+    "  set:\n"
+    "    discount: 'iif(coalesce(course_fee, 0) == 0, 0,"
+    " round(100 * (course_fee - coalesce(total, 0)) / course_fee, 2))'\n"
+    "- when: [hours]\n"
+    "  set:\n"
+    "    hours_fee: 'round(customer.fee / hours, 2)'\n"
+)
+
+REMARK = (
+    "entity: tp.Remark\n"
+    + GRANTS
+    + "fields:\n"
+    "  id: {type: integer, primary_key: true}\n"
+    "  topic: {type: reference, target: tp.Topic, storage: topic_id}\n"
+    "  title: {type: string, length: 60, required: true}\n"
+    "  sort_no: {type: integer}\n"
+    "  attendance:\n"
+    "    type: reference\n"
+    "    target: tp.Attendance\n"
+    "    storage: attendance_id\n"
+    "    inverse: remarks\n"
+    "    required: true\n"
+    "    on_delete: cascade\n"
+    "on_change:\n"
+    "- when: [topic]\n"
+    "  set: {title: topic.name}\n"
+    "- when: [attendance]\n"
+    "  set: {sort_no: 'count(attendance.remarks) * 10'}\n"
+)
+
+
+def _project(tmp_path: Path, **replacements: str) -> Path:
+    project = tmp_path / "change-rules"
+    files = {
+        "tide.yaml": MANIFEST,
+        "security/policies.yaml": POLICIES,
+        "models/company.yaml": COMPANY,
+        "models/participant.yaml": PARTICIPANT,
+        "models/topic.yaml": TOPIC,
+        "models/attendance.yaml": ATTENDANCE,
+        "models/remark.yaml": REMARK,
+    }
+    files.update(replacements)
+    for relative, text in files.items():
+        target = project / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return project
+
+
+def _context(role: str = "operator") -> RequestContext:
+    return RequestContext(
+        Principal(f"tests:{role}", roles=frozenset({role})),
+        channel=Channel.REST,
+        correlation_id="change-rules",
+    )
+
+
+def _seed(records: RecordsService) -> None:
+    """Two companies, a participant at each, a topic; attendance 1 at Adria."""
+
+    for name, fee in (("Adria", "1000.00"), ("Bora", "800.00"), ("Delta", None)):
+        session = records.create(
+            "tp.Company", _context(), {"name": name, "fee": fee and Decimal(fee)}
+        )
+        records.commit(session, _context())
+    for name, rank, company in (
+        ("Ana", "Master", 1),
+        ("Bo", "Cadet", 2),
+        ("Dee", "Bosun", 3),
+    ):
+        session = records.create(
+            "tp.Participant",
+            _context(),
+            {"name": name, "rank": rank, "company": company},
+        )
+        records.commit(session, _context())
+    for name in ("Safety", "Navigation"):
+        records.commit(records.create("tp.Topic", _context(), {"name": name}), _context())
+    session = records.create("tp.Attendance", _context(), {"participant": 1})
+    records.commit(session, _context())
+
+
+@pytest.fixture(params=("memory", "sql"))
+def records(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> Iterator[RecordsService]:
+    model = compile_project(_project(tmp_path))
+    if request.param == "memory":
+        repository: InMemoryRepository | SQLAlchemyRepository = InMemoryRepository()
+    else:
+        repository = SQLAlchemyRepository(model, "sqlite+pysqlite:///:memory:")
+        repository.create_schema()
+    service = RecordsService(model, repository)
+    _seed(service)
+    yield service
+    if isinstance(repository, SQLAlchemyRepository):
+        repository.dispose()
+
+
+def _update(
+    records: RecordsService, changes: dict[str, Any], role: str = "operator"
+) -> dict[str, Any]:
+    session = records.begin_edit("tp.Attendance", 1, _context(role))
+    session.values.update(changes)
+    records.commit(session, _context(role))
+    return records.get("tp.Attendance", 1, _context())
+
+
+# --- the declaration ----------------------------------------------------------
+
+
+def test_the_rules_are_the_entitys_metadata(tmp_path: Path) -> None:
+    model = compile_project(_project(tmp_path))
+
+    rules = model.entity("tp.Attendance").metadata["on_change"]
+    assert rules[0] == {
+        "when": ("participant",),
+        "set": {
+            "customer": "participant.company",
+            "rank": "participant.rank",
+            "contact": "participant.company.name",
+        },
+    }
+    # YAML's null clears; it reaches the model as the expression it means.
+    assert rules[1]["set"]["voucher"] == "null"
+
+
+def _rule(when: str, target: str, expression: str) -> str:
+    return (
+        "- when: [" + when + "]\n"
+        "  set:\n"
+        f"    {target}: {expression}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("rule", "code", "message"),
+    [
+        (
+            _rule("nobody", "rank", "'participant.rank'"),
+            "TIDE311",
+            "a change rule is set off by a field of tp.Attendance; 'nobody' is not one",
+        ),
+        (
+            _rule("remarks", "rank", "'participant.rank'"),
+            "TIDE311",
+            "a change rule is set off by a field the save stores; 'remarks' is a collection",
+        ),
+        (
+            _rule("participant", "nobody", "'participant.rank'"),
+            "TIDE311",
+            "a change rule sets a field of tp.Attendance; 'nobody' is not one",
+        ),
+        (
+            _rule("participant", "id", "1"),
+            "TIDE311",
+            "a change rule sets a field a person could: 'id' is not one",
+        ),
+        (
+            _rule("participant", "remarks", "null"),
+            "TIDE311",
+            "a change rule sets a field a person could: 'remarks' is not one",
+        ),
+        (
+            _rule("participant, rank", "rank", "'participant.rank'"),
+            "TIDE311",
+            "a change rule does not set a field that sets it off: 'rank'",
+        ),
+        (
+            _rule("participant", "customer", "'participant.rank'"),
+            "TIDE307",
+            "expected 'reference[tp.Company]'",
+        ),
+        (
+            _rule("participant", "contact", "'concat(participant.name, now())'"),
+            "TIDE302",
+            "now() is read in a default only",
+        ),
+    ],
+)
+def test_a_rule_is_refused_where_it_is_declared(
+    tmp_path: Path, rule: str, code: str, message: str
+) -> None:
+    attendance = ATTENDANCE.replace(
+        "- when: [hours]\n  set:\n    hours_fee: 'round(customer.fee / hours, 2)'\n",
+        rule,
+    )
+    assert attendance != ATTENDANCE
+
+    with pytest.raises(CompilationFailed) as caught:
+        compile_project(_project(tmp_path, **{"models/attendance.yaml": attendance}))
+
+    found = {(d.code, d.message) for d in caught.value.diagnostics}
+    assert any(c == code and message in m for c, m in found), found
+
+
+def test_a_calculated_field_sets_off_no_rule(tmp_path: Path) -> None:
+    # Worked out after the rules run, so it never differs when they look.
+    attendance = ATTENDANCE.replace(
+        "  hours: {type: integer}\n",
+        "  hours: {type: integer}\n"
+        "  double:\n"
+        "    type: integer\n"
+        "    computed: {expression: 'hours * 2', materialization: stored}\n",
+    ).replace("- when: [hours]\n", "- when: [double]\n")
+
+    with pytest.raises(CompilationFailed) as caught:
+        compile_project(_project(tmp_path, **{"models/attendance.yaml": attendance}))
+
+    assert (
+        "TIDE311",
+        "a change rule is set off by a field the save stores; 'double' is calculated",
+    ) in {(d.code, d.message) for d in caught.value.diagnostics}
+
+
+# --- at the save ----------------------------------------------------------------
+
+
+def test_a_new_record_runs_the_rules_its_values_set_off(
+    records: RecordsService,
+) -> None:
+    stored = records.get("tp.Attendance", 1, _context())
+
+    # Participant -> customer, rank, contact; customer -> fee; fee -> total.
+    assert stored["customer"] == 1
+    assert stored["rank"] == "Master"
+    assert stored["contact"] == "Adria"
+    assert stored["course_fee"] == Decimal("1000.00")
+    assert stored["total"] == Decimal("1000.00")
+    assert stored["discount"] == Decimal("0")
+
+
+def test_a_changed_field_sets_off_its_rules_and_their_chain(
+    records: RecordsService,
+) -> None:
+    stored = _update(records, {"participant": 2, "voucher": "V-1"})
+
+    assert stored["customer"] == 2
+    assert stored["rank"] == "Cadet"
+    assert stored["contact"] == "Bora"
+    assert stored["course_fee"] == Decimal("800.00")
+    assert stored["total"] == Decimal("800.00")
+    # The person typed a voucher in this save: the customer rule's clearing
+    # does not overwrite it.
+    assert stored["voucher"] == "V-1"
+
+
+def test_a_rule_clears_what_its_trigger_makes_stale(records: RecordsService) -> None:
+    _update(records, {"voucher": "V-1"})
+
+    stored = _update(records, {"customer": 2})
+
+    assert stored["voucher"] is None
+    assert stored["course_fee"] == Decimal("800.00")
+
+
+def test_what_the_person_changed_in_the_save_wins(records: RecordsService) -> None:
+    stored = _update(records, {"participant": 2, "rank": "Captain"})
+
+    assert stored["rank"] == "Captain"
+    assert stored["customer"] == 2
+
+
+def test_an_unchanged_trigger_sets_off_nothing(records: RecordsService) -> None:
+    _update(records, {"rank": "Captain"})
+
+    stored = _update(records, {"contact": "Someone"})
+
+    assert stored["rank"] == "Captain"
+    assert stored["contact"] == "Someone"
+
+
+def test_a_discount_moves_the_total_and_the_total_leaves_it_be(
+    records: RecordsService,
+) -> None:
+    stored = _update(records, {"discount": Decimal("12.50")})
+
+    assert stored["total"] == Decimal("875.00")
+    assert stored["discount"] == Decimal("12.50")
+
+
+def test_a_total_moves_the_discount_and_the_discount_leaves_it_be(
+    records: RecordsService,
+) -> None:
+    stored = _update(records, {"total": Decimal("900.00")})
+
+    assert stored["discount"] == Decimal("10.00")
+    assert stored["total"] == Decimal("900.00")
+
+
+def test_a_fee_moves_the_total_and_the_discount_does_not_drift(
+    records: RecordsService,
+) -> None:
+    _update(records, {"discount": Decimal("12.50")})
+
+    stored = _update(records, {"course_fee": Decimal("3.00")})
+
+    # The total rule worked from the discount: 3 - 0.375, rounded to 2.62.
+    # The discount rule, set off by that total, would rework the discount
+    # from it into 12.67. A value an earlier rule read is left alone.
+    assert stored["total"] == Decimal("2.62")
+    assert stored["discount"] == Decimal("12.50")
+
+
+def test_a_rule_writes_as_the_person_saving(records: RecordsService) -> None:
+    # The clerk may change the customer but not the voucher, which the
+    # customer rule clears: the save says so rather than writing it.
+    _update(records, {"voucher": "V-1"})
+
+    with pytest.raises(AuthorizationError, match="voucher"):
+        _update(records, {"customer": 2}, role="clerk")
+
+
+def test_a_rule_does_not_write_through_a_lock(records: RecordsService) -> None:
+    _update(records, {"status": "closed"})
+
+    with pytest.raises(ImmutableFieldError, match="total"):
+        _update(records, {"discount": Decimal("5.00")})
+
+
+def test_a_rule_that_cannot_be_worked_out_says_which(
+    records: RecordsService,
+) -> None:
+    with pytest.raises(ValidationFailed) as caught:
+        _update(records, {"hours": 0})
+
+    assert [issue.fields for issue in caught.value.issues] == [("hours_fee",)]
+    assert "hours_fee could not be worked out" in caught.value.issues[0].message
+
+
+def test_a_line_runs_its_own_rules_in_its_owners_save(
+    records: RecordsService,
+) -> None:
+    session = records.begin_edit("tp.Attendance", 1, _context())
+    session.values["remarks"] = [{"topic": 1}, {"topic": 2, "title": "Mine"}]
+    records.commit(session, _context())
+
+    remarks = records.get("tp.Attendance", 1, _context())["remarks"]
+    assert [(r["title"], r["sort_no"]) for r in remarks] == [
+        ("Safety", 20),
+        ("Mine", 20),
+    ]
+
+    # A stored line whose topic did not change keeps the title it has.
+    edit = records.begin_edit("tp.Attendance", 1, _context())
+    lines = [dict(line) for line in edit.values["remarks"]]
+    lines[0]["title"] = "Renamed"
+    lines[1]["topic"] = 1
+    edit.values["remarks"] = lines
+    records.commit(edit, _context())
+
+    remarks = records.get("tp.Attendance", 1, _context())["remarks"]
+    assert [(r["title"], r["sort_no"]) for r in remarks] == [
+        ("Renamed", 20),
+        ("Safety", 20),
+    ]
+
+
+def test_a_mass_update_runs_the_rules_on_every_row(records: RecordsService) -> None:
+    result = records.mass_update(
+        "tp.Attendance",
+        {"discount": Decimal("10.00")},
+        (MassUpdateTarget(1),),
+        _context(),
+    )
+
+    assert result.updated == 1
+    assert records.get("tp.Attendance", 1, _context())["total"] == Decimal("900.00")
+
+
+# --- the doors ----------------------------------------------------------------
+
+
+def _api(tmp_path: Path) -> Any:
+    from fastapi.testclient import TestClient
+
+    from tide.api.server import DevelopmentTokenAuthenticator, build_fastapi_app
+
+    model = compile_project(_project(tmp_path))
+    service = RecordsService(model, InMemoryRepository())
+    _seed(service)
+    app = build_fastapi_app(
+        model,
+        service,
+        DevelopmentTokenAuthenticator(
+            TOKEN, Principal("api:test", roles=frozenset({"operator"}))
+        ),
+    )
+    return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+def test_a_rest_patch_runs_the_rules(tmp_path: Path) -> None:
+    client = _api(tmp_path)
+
+    response = client.patch("/api/v1/attendances/1", json={"participant": 2})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["customer"], body["course_fee"], body["total"]) == (
+        2,
+        "800.00",
+        "800.00",
+    )
+
+
+def test_a_rest_create_gets_what_the_rules_fill(tmp_path: Path) -> None:
+    # The customer is required, and the participant rule is what fills it:
+    # the input lets it be left out, as it does a field with a default.
+    client = _api(tmp_path)
+
+    response = client.post("/api/v1/attendances", json={"participant": 2})
+
+    assert response.status_code == 201, response.text
+    assert response.json()["customer"] == 2

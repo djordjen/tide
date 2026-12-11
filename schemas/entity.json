@@ -191,6 +191,39 @@
       "title": "AppearanceSource",
       "type": "object"
     },
+    "ChangeRuleSource": {
+      "additionalProperties": false,
+      "description": "When these fields change, set those: XAF's OnChanged, run in the save.\n\n`set` maps each field to the expression it gets, worked out over the\nrecord as it is being saved. A rule's result can set off the next rule.",
+      "properties": {
+        "when": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "When",
+          "type": "array"
+        },
+        "set": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ]
+          },
+          "minProperties": 1,
+          "title": "Set",
+          "type": "object"
+        }
+      },
+      "required": [
+        "when",
+        "set"
+      ],
+      "title": "ChangeRuleSource",
+      "type": "object"
+    },
     "ComputedSource": {
       "additionalProperties": false,
       "properties": {
@@ -1397,6 +1430,14 @@
         "$ref": "#/$defs/ValidationSource"
       },
       "title": "Validations",
+      "type": "array"
+    },
+    "on_change": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ChangeRuleSource"
+      },
+      "title": "On Change",
       "type": "array"
     },
     "appearance": {

@@ -110,6 +110,11 @@ The v0.1 compiler checks:
   and reads nothing else of its record; the database answers it. A fold
   mixed with the record's fields, two lists deep, through a reference, or
   over a collection with no `inverse` is refused (`TIDE310`);
+- change rules (`on_change`): each `when` names a field the save stores --
+  not a calculated field or a collection -- and each `set` names a field a
+  person could change that does not set the rule off (`TIDE311`), with an
+  expression of that field's type (`TIDE307`) that reads no associated
+  collection (`TIDE309`);
 - a remote file field: `key` names stored text fields of the same entity,
   `size` a stored whole number, `filename` a text field (`TIDE298`), and it
   declares nothing an upload would read (`TIDE299`);

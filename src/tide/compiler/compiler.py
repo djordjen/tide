@@ -40,6 +40,7 @@ from tide.model.source import (
     SOFT_DELETE_MARKER_TYPES,
     SUMMARIZABLE_FIELD_TYPES,
     ActionSource,
+    ChangeRuleSource,
     ComputedSource,
     DefaultExpressionSource,
     EntitySource,
@@ -1835,7 +1836,100 @@ def _validate_entities(
                     diagnostics,
                 )
 
+        for rule_index, rule in enumerate(entity.on_change):
+            _validate_change_rule(
+                entity, entities, rule, ("on_change", rule_index), document, diagnostics
+            )
+
     _validate_computed_cycles(entities, documents, dependencies, diagnostics)
+
+
+def _validate_change_rule(
+    entity: EntitySource,
+    entities: dict[str, EntitySource],
+    rule: ChangeRuleSource,
+    path: tuple[str | int, ...],
+    document: SourceDocument,
+    diagnostics: list[Diagnostic],
+) -> None:
+    """A rule is set off by fields the save stores and sets fields a person could.
+
+    A calculated field is worked out after the rules run, so it never
+    differs when they look; a collection's lines run their own entity's
+    rules. A rule's targets are what an edit could change, and none of
+    them is what sets the rule off: the person's change to a field is
+    never overwritten, so such a rule could only ever do nothing.
+    """
+
+    for name in rule.when:
+        field = entity.fields.get(name)
+        problem = None
+        if field is None:
+            problem = (
+                f"a change rule is set off by a field of {entity.entity}; "
+                f"{name!r} is not one"
+            )
+        elif field.type == "collection":
+            problem = (
+                "a change rule is set off by a field the save stores; "
+                f"{name!r} is a collection"
+            )
+        elif field.computed is not None:
+            problem = (
+                "a change rule is set off by a field the save stores; "
+                f"{name!r} is calculated"
+            )
+        if problem:
+            _add(diagnostics, "TIDE311", problem, document, (*path, "when"))
+    for name, expression in rule.assign.items():
+        target_path = (*path, "set", name)
+        field = entity.fields.get(name)
+        if field is None:
+            _add(
+                diagnostics,
+                "TIDE311",
+                f"a change rule sets a field of {entity.entity}; {name!r} is not one",
+                document,
+                target_path,
+            )
+            continue
+        if (
+            field.primary_key
+            or field.readonly
+            or field.write != "normal"
+            or field.computed is not None
+            or field.type in {"collection", "file"}
+        ):
+            _add(
+                diagnostics,
+                "TIDE311",
+                f"a change rule sets a field a person could: {name!r} is not one",
+                document,
+                target_path,
+            )
+            continue
+        if name in rule.when:
+            _add(
+                diagnostics,
+                "TIDE311",
+                f"a change rule does not set a field that sets it off: {name!r}",
+                document,
+                target_path,
+            )
+            continue
+        _validate_record_rule(
+            "a change rule",
+            expression,
+            entity,
+            entities,
+            document,
+            target_path,
+            diagnostics,
+            parameters=dict(POLICY_PARAMETERS),
+            expected_type=(
+                f"reference[{field.target}]" if field.type == "reference" else field.type
+            ),
+        )
 
 
 def _is_persisted_field(field: Any) -> bool:

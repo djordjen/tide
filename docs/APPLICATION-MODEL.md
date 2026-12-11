@@ -472,6 +472,56 @@ kept in step with others is a [computed field](#computed-fields).
 `default_factory: today` was the earlier spelling of one of these; it is
 `default: {expression: "today()"}` now, and the old key is refused.
 
+## Change rules
+
+An entity may say what changes when a field does -- XAF's `OnChanged`:
+
+```yaml
+on_change:
+  - when: [participant]
+    set: {customer: participant.company, rank: participant.rank}
+  - when: [customer]
+    set: {course_fee: customer.fee, voucher: null}
+  - when: [course_fee, discount]
+    set: {total: "round(course_fee - course_fee * discount / 100, 2)"}
+  - when: [total]
+    set: {discount: "iif(coalesce(course_fee, 0) == 0, 0, round(100 * (course_fee - total) / course_fee, 2))"}
+```
+
+The rules run in the save, whichever door it comes through -- a form, REST,
+MCP, a mass update, an action -- whenever a field a rule names under `when`
+differs from what is stored: for a record not stored yet, from what it
+started with. Each `set` value is an expression over the record as it is
+being saved, `$principal` included; a YAML constant is the expression it
+spells, so `null` clears. A rule's result can set off the next rule, so a
+participant sets the customer, the customer the fee and the fee the total.
+
+A rule never overwrites a field the save already changed -- what the person
+typed, or what an earlier rule set -- nor a value an earlier rule worked
+from. That is what ends Discount and Total setting each other: a new
+discount sets the total, and the total's rule leaves the discount the person
+typed; a new fee sets the total from the discount, and the total's rule does
+not rework that discount from a rounded total. Decimals are not rounded for
+you: a result has to fit its field's scale, as a stored calculated field's
+does, which is what the `round` above is for.
+
+A line's rules run in its owner's save, for each line whose `when` fields
+changed, reading its owner as it is being saved. A new line is being
+attached to its owner, which sets off a rule on its owner reference --
+`when: [course]` numbers a new line from `count(course.subjects)`.
+
+A rule reads the rows it walks to as a stored calculated field does: they
+are the model's, not the reader's. What it writes is written as the person
+saving: a field they may not change, or one a lock holds, refuses the save
+and says which. A rule that cannot be worked out -- a division by zero --
+refuses it too, naming the field. A field a rule may fill can be left out of
+a REST or MCP input even when it is required; the save asks whether it is
+there after the rules have run.
+
+A rule is set off by a field the save stores, never a calculated field or a
+collection, and sets a field a person could change -- not one that sets it
+off (`TIDE311`); each expression has its field's type (`TIDE307`).
+
 ## Computed fields
 
 Computed fields are part of the domain model and use the shared expression

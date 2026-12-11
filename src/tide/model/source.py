@@ -377,6 +377,47 @@ class ValidationSource(SourceModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
 
+_CHANGE_RULE_SET_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "minProperties": 1,
+    "additionalProperties": {"type": ["string", "number", "boolean", "null"]},
+}
+
+
+def _expression_text(value: Any) -> Any:
+    """A YAML constant as the expression that spells it: `null` clears."""
+
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float, Decimal)):
+        return str(value)
+    return value
+
+
+class ChangeRuleSource(SourceModel):
+    """When these fields change, set those: XAF's OnChanged, run in the save.
+
+    `set` maps each field to the expression it gets, worked out over the
+    record as it is being saved. A rule's result can set off the next rule.
+    """
+
+    when: tuple[str, ...] = Field(min_length=1)
+    assign: Annotated[
+        dict[str, str], WithJsonSchema(_CHANGE_RULE_SET_JSON_SCHEMA)
+    ] = Field(alias="set", min_length=1)
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    @field_validator("assign", mode="before")
+    @classmethod
+    def constants_are_expressions(cls, value: Any) -> Any:
+        if not isinstance(value, Mapping):
+            return value
+        return {name: _expression_text(item) for name, item in value.items()}
+
+
 TideEmphasis = Literal["info", "success", "warning", "danger", "muted"]
 """The closed set an `appearance` rule may ask for.
 
@@ -562,6 +603,7 @@ class EntitySource(SourceModel):
     presentation: dict[Literal["browse", "form", "lookup", "inline_edit"], dict[str, Any]] = Field(default_factory=dict)
     fields: dict[str, FieldSource]
     validations: tuple[ValidationSource, ...] = ()
+    on_change: tuple[ChangeRuleSource, ...] = ()
     appearance: tuple[AppearanceSource, ...] = ()
     actions: dict[str, ActionSource] = Field(default_factory=dict)
     filters: dict[str, FilterSource] = Field(default_factory=dict)

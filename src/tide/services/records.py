@@ -231,6 +231,9 @@ class RecordsService:
         self._rule_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
         self._stored_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
         self._state_walk_cache: dict[str, dict[Walk, frozenset[str]]] = {}
+        self._change_walk_cache: dict[
+            tuple[str, int], tuple[dict[Walk, frozenset[str]], frozenset[str]]
+        ] = {}
         self._criteria_reach_cache: dict[
             tuple[tuple[str, tuple[str, ...]], ...],
             tuple[
@@ -403,6 +406,238 @@ class RecordsService:
                     starts = self._new_row_values(target, context)
                     starts.pop(str(field.metadata.get("inverse")), None)
                 items[index] = {**deepcopy(starts), **item}
+
+    def _apply_change_rules(
+        self,
+        entity: NormalizedEntity,
+        session: RecordSession,
+        values: dict[str, Any],
+        context: RequestContext,
+        source: MutationSource,
+        original: Mapping[str, Any],
+    ) -> None:
+        """Run the record's change rules, then its lines', over the save.
+
+        A rule is set off by a field that differs from what is stored -- a
+        new record's starting values, for one not stored yet -- and a new
+        line is also being attached to its owner, which sets off a rule on
+        its owner reference. A line's rules read the owner as it stands
+        after the owner's own rules. What the rules wrote is then held to
+        what the person saving may write, as the person's edits were.
+        """
+
+        if not self._declares_change_rules(entity):
+            return
+        before = deepcopy(values)
+        baseline = session.original
+        self._run_change_rules(
+            entity, values, context, self._changed_from(entity, values, baseline)
+        )
+        owner_held: dict[str, Any] | None = None
+        for name, field in entity.fields.items():
+            items = values.get(name)
+            if not (
+                collection_is_owned(field)
+                and field.target_entity
+                and isinstance(items, list)
+            ):
+                continue
+            target = self.model.entity(field.target_entity)
+            if not target.metadata.get("on_change"):
+                continue
+            inverse = field.metadata.get("inverse")
+            key = _primary_key(target)
+            stored = {
+                item.get(key): item
+                for item in (baseline.get(name) or ())
+                if isinstance(item, Mapping) and item.get(key) is not None
+            }
+            starts: dict[str, Any] | None = None
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                line_baseline = (
+                    stored.get(item.get(key)) if item.get(key) is not None else None
+                )
+                if line_baseline is None:
+                    if starts is None:
+                        starts = self._new_row_values(target, context)
+                    triggered = self._changed_from(target, item, starts)
+                    if inverse:
+                        triggered.add(str(inverse))
+                else:
+                    triggered = self._changed_from(target, item, line_baseline)
+                if not triggered:
+                    continue
+                if owner_held is None:
+                    owner_held = self._held(entity, values)
+                self._run_change_rules(
+                    target,
+                    item,
+                    context,
+                    triggered,
+                    owner=(str(inverse), owner_held) if inverse else None,
+                )
+        if values == before:
+            return
+        collections = {
+            name
+            for name, field in entity.fields.items()
+            if field.metadata["type"] == "collection"
+        }
+        # Only what the rules changed is asked about: before them, the
+        # person's own edits were.
+        self._enforce_changes(
+            entity,
+            replace(
+                session,
+                original=before,
+                values={
+                    name: before[name] if name in collections and name in before else value
+                    for name, value in values.items()
+                },
+            ),
+            context,
+            source,
+            original,
+        )
+        self._enforce_collection_changes(
+            entity, replace(session, original=before, values=values), context, source, original
+        )
+
+    def _declares_change_rules(self, entity: NormalizedEntity) -> bool:
+        if entity.metadata.get("on_change"):
+            return True
+        return any(
+            collection_is_owned(field)
+            and field.target_entity
+            and bool(self.model.entity(field.target_entity).metadata.get("on_change"))
+            for field in entity.fields.values()
+        )
+
+    @staticmethod
+    def _changed_from(
+        entity: NormalizedEntity, row: Mapping[str, Any], baseline: Mapping[str, Any]
+    ) -> set[str]:
+        return {
+            name
+            for name, field in entity.fields.items()
+            if field.metadata["type"] != "collection"
+            and name in row
+            and row[name] != baseline.get(name)
+        }
+
+    def _run_change_rules(
+        self,
+        entity: NormalizedEntity,
+        row: dict[str, Any],
+        context: RequestContext,
+        triggered: set[str],
+        *,
+        owner: tuple[str, dict[str, Any]] | None = None,
+        strict: bool = True,
+    ) -> set[str]:
+        """Run ``entity``'s change rules over ``row``; answer what they changed.
+
+        A rule runs once, when a field it names under ``when`` has changed
+        -- in ``triggered``, or by an earlier rule's result -- so one rule's
+        result sets off the next. It never sets a field already changed in
+        this save, by the person or by a rule, nor one an earlier rule
+        worked from: that rule's result stands on it. The rows a rule walks
+        to are read as a stored calculated field reads them, the model's
+        and not the reader's. ``strict`` refuses the save when a rule
+        cannot be worked out; a preview leaves that field as it is.
+        """
+
+        rules = entity.metadata.get("on_change") or ()
+        triggered = set(triggered)
+        settled = set(triggered)
+        changed: set[str] = set()
+        fired: set[int] = set()
+        parameters: Mapping[str, Any] | None = None
+        progressed = True
+        while progressed:
+            progressed = False
+            for index, rule in enumerate(rules):
+                if index in fired or not triggered.intersection(rule["when"]):
+                    continue
+                fired.add(index)
+                progressed = True
+                walks, reads = self._change_rule_walks(entity, index)
+                results: dict[str, Any] = {}
+                targets = [name for name in rule["set"] if name not in settled]
+                if targets:
+                    if parameters is None:
+                        parameters = self.security.policy_parameters(context)
+                    subject = self._held(entity, row)
+                    if owner is not None:
+                        subject[owner[0]] = owner[1]
+                    self._lay_walks([subject], walks, context, masked=False)
+                    for name in targets:
+                        expression = str(rule["set"][name])
+                        try:
+                            value = evaluate_expression(
+                                expression, subject, parameters=parameters
+                            )
+                        except EVALUATION_ERRORS as error:
+                            if not strict:
+                                continue
+                            raise ValidationFailed(
+                                [
+                                    ValidationIssue(
+                                        "change_rule",
+                                        f"{name} could not be worked out from "
+                                        f"{expression!r}: {error}",
+                                        (name,),
+                                    )
+                                ]
+                            ) from error
+                        results[name] = self._change_rule_value(entity, name, value)
+                settled.update(reads)
+                for name, value in results.items():
+                    settled.add(name)
+                    if value != row.get(name):
+                        row[name] = value
+                        triggered.add(name)
+                        changed.add(name)
+        return changed
+
+    def _change_rule_walks(
+        self, entity: NormalizedEntity, index: int
+    ) -> tuple[dict[Walk, frozenset[str]], frozenset[str]]:
+        """The rows rule ``index`` walks to, and the fields of its row it reads."""
+
+        cached = self._change_walk_cache.get((entity.name, index))
+        if cached is None:
+            expressions = [
+                str(expression)
+                for expression in entity.metadata["on_change"][index]["set"].values()
+            ]
+            cached = (
+                expression_walks(entity, self.model.entities, expressions),
+                frozenset(
+                    path[0]
+                    for expression in expressions
+                    for path in expression_paths(expression)
+                    if path
+                ),
+            )
+            self._change_walk_cache[(entity.name, index)] = cached
+        return cached
+
+    def _change_rule_value(
+        self, entity: NormalizedEntity, field_name: str, value: Any
+    ) -> Any:
+        """A reference is set to an identity, whatever row a walk laid there."""
+
+        field = entity.field(field_name)
+        if (
+            field.metadata["type"] == "reference"
+            and field.target_entity
+            and isinstance(value, Mapping)
+        ):
+            return value.get(_primary_key(self.model.entity(field.target_entity)))
+        return value
 
     def begin_edit(self, entity_name: str, identity: Any, context: RequestContext) -> RecordSession:
         entity = self.model.entity(entity_name)
@@ -1957,8 +2192,12 @@ class RecordsService:
         input_issues = [
             *self._coerce_values(entity.name, values),
             *self._collection_membership_issues(entity, session, values),
-            *self._missing_required_inputs(entity, values),
         ]
+        if not input_issues:
+            # Over the typed values, before what is required is asked: a
+            # rule may be what fills it.
+            self._apply_change_rules(entity, session, values, context, source, original)
+        input_issues.extend(self._missing_required_inputs(entity, values))
         if input_issues:
             raise ValidationFailed(input_issues)
         self._apply_generators(entity, values, context)
