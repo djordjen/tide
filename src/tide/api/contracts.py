@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -330,6 +330,26 @@ class TideReferenceSelectionInput(BaseModel):
 
 class TideReferenceSelectionResult(BaseModel):
     """The secured writable draft values after declarative assignments."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    values: dict[str, Any]
+
+
+class TideNewRecordInput(BaseModel):
+    """Ask what a new record, or a new line of one of its own collections,
+    starts with."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    entity: str = Field(min_length=1)
+    collection: str | None = Field(default=None, min_length=1)
+
+
+class TideNewRecord(BaseModel):
+    """The values a new row starts with: its defaults, constants as
+    declared and expressions worked out by the server, for the caller, at
+    the moment of asking. Nothing is stored."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -698,8 +718,6 @@ class TidePresentationFormField(TidePresentationColumn):
     scale: int | None = Field(default=None, ge=0)
     minimum: Decimal | None = None
     maximum: Decimal | None = None
-    has_default: bool = False
-    default_value: str | int | Decimal | bool | date | datetime | None = None
     accept: tuple[str, ...] = ()
     """Extensions this file field's picker may offer, empty for any kind.
 
@@ -720,8 +738,6 @@ class TidePresentationFormField(TidePresentationColumn):
             and self.scale > self.precision
         ):
             raise ValueError("form field scale cannot exceed precision")
-        if not self.has_default and self.default_value is not None:
-            raise ValueError("form field default value requires has_default")
         if self.lookup is not None and (
             self.field_type != "reference"
             or self.target_entity != self.lookup.target_entity

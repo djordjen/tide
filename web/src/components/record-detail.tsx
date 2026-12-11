@@ -281,6 +281,33 @@ export function RecordDetail({
     staleTime: 15_000,
     placeholderData: keepPreviousData,
   })
+  // What a new record starts with is the server's to say: worked out for
+  // this caller when the form opens, the way XAF constructs an object. Asked
+  // once per opening -- kept while the form is open, so nothing it answers
+  // later can overwrite what is being typed. The panel outlives its modes
+  // (a duplicate saved becomes the record shown), so each opening counts as
+  // its own question rather than reusing the last one's answer.
+  const [opening, setOpening] = useState({ mode, seed, count: 0 })
+  if (opening.mode !== mode || opening.seed !== seed) {
+    setOpening({
+      mode,
+      seed,
+      count: opening.count + (mode === "create" ? 1 : 0),
+    })
+  }
+  const startsQuery = useQuery({
+    queryKey: ["new-record", form.entity, opening.count],
+    queryFn: ({ signal }) => api.newRecord(form.entity, undefined, signal),
+    enabled: mode === "create",
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  })
+  const starts = mode === "create" ? startsQuery.data : undefined
+  // Between one record saved and the next one's starting values.
+  const [renewing, setRenewing] = useState(false)
   // A related list names its owner, and a record not yet saved has no
   // identity to name -- so on a create form there is nothing to list, and
   // a tab that held only such a list is no tab at all.
@@ -353,11 +380,16 @@ export function RecordDetail({
     () => ({ record: { form, draft, stored: record } }),
     [form, draft, record],
   )
+  const loadError = mode === "create" ? startsQuery.error : query.error
   const error =
-    query.error instanceof TideApiError
-      ? query.error
-      : query.error
-        ? new TideApiError("The record could not be loaded.")
+    loadError instanceof TideApiError
+      ? loadError
+      : loadError
+        ? new TideApiError(
+            mode === "create"
+              ? "The new record could not be started."
+              : "The record could not be loaded.",
+          )
         : null
   const editableForm = isEditableForm(form)
   const operationAvailable = view.operations.includes(
@@ -461,8 +493,11 @@ export function RecordDetail({
 
   useEffect(() => {
     if (mode === "create") {
+      if (!starts) {
+        return
+      }
       skipNextHydration.current = false
-      setDraft(seed ? seededFormDraft(form, seed) : formDraft(form))
+      setDraft(seed ? seededFormDraft(form, seed, starts) : formDraft(form, starts))
       setCollectionDrafts(collectionDraftState(form, seed ?? undefined))
       setCollectionErrors({})
       setFieldErrors({})
@@ -493,7 +528,7 @@ export function RecordDetail({
       setConflictChoices({})
       setConflictOpen(false)
     }
-  }, [form, mode, query.isPlaceholderData, record, seed])
+  }, [form, mode, query.isPlaceholderData, record, seed, starts])
 
   const saveMutation = useMutation({
     mutationFn: ({ payload, acknowledgedWarnings }: SaveAttempt) =>
@@ -538,12 +573,28 @@ export function RecordDetail({
       if (mode === "create" && attempt.intent === "new") {
         // The next one, from the model rather than from what was just typed:
         // a fresh draft carries the author's defaults back in, which a
-        // cleared copy of the saved record would not.
+        // cleared copy of the saved record would not -- asked for again,
+        // so a default that reads the moment reads this one.
         setDraft(formDraft(form))
         setCollectionDrafts(collectionDraftState(form))
         setCollectionErrors({})
         setNotice(`${form.label} created. Continue with the next one.`)
-        focusFirstEditor(form, editableFields)
+        setRenewing(true)
+        api
+          .newRecord(form.entity)
+          .then(
+            (next) => {
+              setDraft(formDraft(form, next))
+              focusFirstEditor(form, editableFields)
+            },
+            (failure: unknown) =>
+              setSaveError(
+                failure instanceof TideApiError
+                  ? failure
+                  : new TideApiError("The next record could not be started."),
+              ),
+          )
+          .finally(() => setRenewing(false))
       }
       onSaved(saved.record, mode, attempt.intent)
     },
@@ -735,7 +786,9 @@ export function RecordDetail({
   const busy =
     saveMutation.isPending ||
     actionMutation.isPending ||
-    conflictLoading
+    conflictLoading ||
+    renewing ||
+    (mode === "create" && !starts)
 
   function setRecordSnapshot(next: TideRecordSnapshot) {
     if (identity === null) {
@@ -1200,6 +1253,7 @@ export function RecordDetail({
         <EditableCollection
           key={`collection-${section.name}`}
           api={api}
+          ownerEntity={form.entity}
           section={section}
           forms={forms}
           views={views}
@@ -1471,9 +1525,10 @@ export function RecordDetail({
             cardEmphasisClass(recordVerdict),
           )}
         >
-        {mode === "update" && !record && query.isPending ? (
+        {(mode === "update" && !record && query.isPending) ||
+        (mode === "create" && !starts && startsQuery.isPending) ? (
           <DetailSkeleton />
-        ) : editorActive && (mode === "create" || record) ? (
+        ) : editorActive && (mode === "create" ? starts : record) ? (
           // No padding of its own: each group carries a full-bleed caption
           // band and pads its fields, so the card divides into captioned
           // panels the way the reference application's do.

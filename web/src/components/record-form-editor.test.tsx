@@ -108,8 +108,6 @@ const baseField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 function referenceLookup(field: string, entity: string) {

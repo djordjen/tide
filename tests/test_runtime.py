@@ -153,7 +153,7 @@ def invoice_values(*, lines: bool = True) -> dict:
     }
 
 
-def test_create_session_applies_today_default_factory(runtime) -> None:
+def test_create_session_works_out_the_invoice_date(runtime) -> None:
     _, _, records, _ = runtime
 
     session = records.create(

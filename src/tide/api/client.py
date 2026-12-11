@@ -20,6 +20,8 @@ from tide.api.contracts import (
     TideLookupSourceInput,
     TideNamedFilterRef,
     TideMassUpdateResult,
+    TideNewRecord,
+    TideNewRecordInput,
     TidePresentationManifest,
     TideQueryInput,
     TideReferenceSelectionInput,
@@ -491,6 +493,30 @@ class TideApiClient:
         updated = dict(values)
         updated.update(_decode_draft(self.model, entity, result.values))
         return updated
+
+    def new_record(
+        self, entity_name: str, collection: str | None = None
+    ) -> dict[str, Any]:
+        """What a new record, or a new line of one of its own collections,
+        starts with -- worked out by the server, for this session, now."""
+
+        request = TideNewRecordInput(entity=entity_name, collection=collection)
+        response = self._request(
+            "POST",
+            f"{self.base_path}/_tide/new-record",
+            expected=(200,),
+            json=request.model_dump(mode="json", exclude_none=True),
+        )
+        try:
+            result = TideNewRecord.model_validate(self._json_object(response))
+        except ValidationError as error:
+            raise TideApiContractError(
+                "server returned an invalid new-record answer"
+            ) from error
+        entity = self.model.entity(entity_name)
+        if collection is not None:
+            entity = self.model.entity(str(entity.field(collection).target_entity))
+        return _decode_draft(self.model, entity, result.values)
 
     def create_record(
         self,

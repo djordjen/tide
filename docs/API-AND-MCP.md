@@ -1006,6 +1006,16 @@ target values, and field-write permission remain server-owned. Nested
 **Save & Select** first creates the independent target record through its
 generated route and only then applies it to the preserved parent draft.
 
+What a new record starts with is asked of `POST /_tide/new-record` with
+`{"entity": ...}`, and a new line's with `{"entity": owner, "collection":
+name}`; the answer is `{"values": ...}` in the wire types a draft uses, and
+stores nothing. The server works the [defaults](APPLICATION-MODEL.md#defaults)
+out for the caller at the moment of asking, and leaves out a field the caller
+may not read. A record needs the create grant; a line needs its owner's
+create or update grant, because the owner's save is what adds the line --
+the line entity's own create grant decides nothing there. A form asks once
+as it opens, and once per line it adds, so the manifest carries no defaults.
+
 Authorized inline collections extend that projection with the child identity,
 readable columns, writable editor fields, semantic rows, supported nested draft
 operations, and YAML Add/Apply/Remove order. They do not create independently

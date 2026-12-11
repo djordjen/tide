@@ -74,7 +74,7 @@ class PlannedField(GenerationModel):
     cascade: tuple[Literal["create", "update", "delete"], ...] = ()
     orphan_delete: bool = False
     default: Any = None
-    default_factory: Literal["today"] | None = None
+    default_expression: str | None = Field(default=None, min_length=1)
     computed_expression: str | None = Field(default=None, min_length=1)
     computed_materialization: Literal["virtual", "stored"] = "stored"
     sequence: PlannedSequenceNumber | None = None
@@ -108,18 +108,16 @@ class PlannedField(GenerationModel):
         value_sources = sum(
             value is not None
             for value in (
-                self.default_factory,
+                self.default_expression,
                 self.computed_expression,
                 self.sequence,
             )
         ) + int(self.default is not None)
         if value_sources > 1:
             raise ValueError(
-                "default, default_factory, computed_expression, and sequence "
+                "default, default_expression, computed_expression, and sequence "
                 "are mutually exclusive"
             )
-        if self.default_factory == "today" and self.type != "date":
-            raise ValueError("today default_factory requires a date field")
         if self.computed_expression is not None and not self.readonly:
             raise ValueError("computed fields must be readonly")
         if self.sequence is not None and (self.type != "string" or not self.readonly):

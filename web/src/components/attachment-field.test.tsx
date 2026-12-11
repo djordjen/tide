@@ -45,8 +45,6 @@ function field(
     scale: null,
     minimum: null,
     maximum: null,
-    has_default: false,
-    default_value: null,
     accept: ["pdf"],
     max_size_bytes: 10485760,
     upload_path: "/api/v1/invoices/_files/signed_document",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
@@ -802,14 +801,6 @@ def _form_field_contract(
         base_path=base_path,
     )
     edit_mask = metadata.get("edit_mask")
-    has_default = (
-        "default" in metadata or metadata.get("default_factory") == "today"
-    )
-    default_value = (
-        date.today()
-        if metadata.get("default_factory") == "today"
-        else metadata.get("default")
-    )
     return TidePresentationFormField(
         **column.model_dump(),
         writable=writable,
@@ -850,8 +841,6 @@ def _form_field_contract(
         ),
         minimum=metadata.get("minimum"),
         maximum=metadata.get("maximum"),
-        has_default=has_default,
-        default_value=default_value if has_default else None,
         accept=tuple(str(item) for item in metadata.get("accept", ())),
         max_size_bytes=(
             parse_size_literal(str(metadata["max_size"]))

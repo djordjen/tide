@@ -56,6 +56,8 @@ from tide.api.contracts import (
     TideMassUpdateOutcome,
     TideMassUpdateResult,
     TideMassUpdateTarget as TideMassUpdateTargetInput,
+    TideNewRecord,
+    TideNewRecordInput,
     TidePresentationManifest,
     TidePasswordLoginInput,
     TideQueryInput,
@@ -1693,6 +1695,29 @@ def build_fastapi_app(
         return TideReferenceSelectionResult(
             values=_wire_draft(model, entity, updated),
         )
+
+    @app.post(
+        f"{base_path.rstrip('/')}/_tide/new-record",
+        tags=["TIDE"],
+        summary="What a new record, or a new line of one, starts with",
+        response_model=TideNewRecord,
+        responses=_documented_errors(400, 401, 403, 404, 408, 413, 422),
+    )
+    def new_record(
+        payload: TideNewRecordInput,
+        context: RequestContext = Depends(request_context),
+    ) -> TideNewRecord:
+        # Entity-wide, like a reference selection: a line has no resource
+        # of its own, and the owner's grant is what decides it.
+        if payload.entity not in model.entities:
+            raise NotFoundError(f"entity {payload.entity!r} was not found")
+        entity = model.entity(payload.entity)
+        if payload.collection is None:
+            values = records.new_record_values(entity.name, context)
+            return TideNewRecord(values=_wire_draft(model, entity, values))
+        values = records.new_line_values(entity.name, payload.collection, context)
+        target = model.entity(str(entity.field(payload.collection).target_entity))
+        return TideNewRecord(values=_wire_draft(model, target, values))
 
     def build_summary_export(
         report_name: str,

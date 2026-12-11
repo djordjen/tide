@@ -562,21 +562,29 @@
           "title": "Maximum"
         },
         "default": {
-          "default": null,
-          "title": "Default"
-        },
-        "default_factory": {
+          "title": "Default",
+          "description": "The value a new record starts with: a constant, or {expression: ...} worked out when the record is made.",
           "anyOf": [
             {
-              "const": "today",
-              "type": "string"
+              "additionalProperties": false,
+              "properties": {
+                "expression": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "expression"
+              ],
+              "type": "object"
             },
             {
-              "type": "null"
+              "not": {
+                "type": "object"
+              }
             }
           ],
-          "default": null,
-          "title": "Default Factory"
+          "default": null
         },
         "server_default": {
           "default": null,

@@ -494,8 +494,10 @@ def test_server_requires_bearer_auth_and_withholds_its_description() -> None:
             "scale": 2,
             "minimum": "0",
         }
-        assert product_fields["active"]["has_default"] is True
-        assert product_fields["active"]["default_value"] is True
+        # How a new record starts is the server's to say when one is made
+        # (`_tide/new-record`), not a value frozen into the manifest.
+        assert "has_default" not in product_fields["active"]
+        assert "default_value" not in product_fields["active"]
         assert presentation.headers["cache-control"] == "no-store"
         assert anonymous_presentation.status_code == 401
         for response in (missing, incorrect):

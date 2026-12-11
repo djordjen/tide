@@ -253,6 +253,45 @@ describe("a lookup dialog's query", () => {
   })
 })
 
+describe("what a new row starts with", () => {
+  // Asked of the server, which works it out for the caller at that moment;
+  // a line is asked for through its owner, since its save adds the line.
+  const capture = () => {
+    const calls: { url: string; body: Record<string, unknown> }[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string | URL, init?: RequestInit) => {
+        calls.push({
+          url: String(url),
+          body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        })
+        return Promise.resolve(
+          new Response('{"values":{"author":"ana"}}', {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+        )
+      }),
+    )
+    return calls
+  }
+
+  it("names the entity, and the collection for a line", async () => {
+    const calls = capture()
+    const api = new TideApi("token")
+
+    expect(await api.newRecord("tp.Note")).toEqual({ author: "ana" })
+    await api.newRecord("tp.Note", "steps")
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "/api/v1/_tide/new-record",
+      "/api/v1/_tide/new-record",
+    ])
+    expect(calls[0]?.body).toEqual({ entity: "tp.Note" })
+    expect(calls[1]?.body).toEqual({ entity: "tp.Note", collection: "steps" })
+  })
+})
+
 describe("a mass update request", () => {
   // One door for the whole selection: typed changes beside identity and
   // version assertions spelled the way If-Match spells them, and the

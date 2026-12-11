@@ -261,8 +261,6 @@ export interface TidePresentationFormField
   scale: number | null
   minimum: string | number | null
   maximum: string | number | null
-  has_default: boolean
-  default_value: unknown
   /** Extensions a file field's picker may offer; empty means any kind. */
   accept?: string[]
   max_size_bytes?: number | null

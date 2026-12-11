@@ -44,7 +44,7 @@ Arithmetic:  + - * / %
 Comparison:  == != < <= > >=
 Logical:     and or not
 Values:      null true false
-Functions:   round coalesce min max today length
+Functions:   round coalesce min max today now length
              iif concat pad_left is_empty
              year month day add_days to_date start_of_week
 Aggregates:  sum count average any all
@@ -60,7 +60,9 @@ rejected at compile time with `TIDE308`. The values are spelled `null`,
 
 Some contexts also supply values the record does not contain, written `$name`.
 Row policies receive `$principal`, the authenticated principal's identifier,
-which is what makes ownership scoping expressible. The accepted names are fixed
+which is what makes ownership scoping expressible; a
+[default](APPLICATION-MODEL.md#defaults) receives it too, and is the one
+place `now()` may be read. The accepted names are fixed
 per context, so an unknown one fails compilation with `TIDE304` rather than
 evaluating to nothing at runtime. A parameter is bound at evaluation, never
 spliced into the expression text: the Python evaluator receives it as a value
@@ -190,6 +192,7 @@ validation rule and an appearance rule may use them freely.
 | `GetDate(d)` | `to_date(d)` |
 | `AddDays(d, n)` | `add_days(d, n)` |
 | `LocalDateTimeToday()`, `Today()` | `today()` |
+| `DateTime.Now`, `CurrentUserName()` in `AfterConstruction` | `now()`, `$principal` in a [default](APPLICATION-MODEL.md#defaults) |
 | `LocalDateTimeThisWeek()` | `start_of_week(today())` |
 | `LocalDateTimeLastWeek()` | `add_days(start_of_week(today()), -7)` |
 | `DateDiffYear(a, b)` | `year(b) - year(a)` (XPO counts year boundaries too) |

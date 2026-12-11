@@ -18,7 +18,7 @@ import yaml
 
 from tide.compiler.compiler import compile_project
 from tide.labels import humanize_qualified
-from tide.compiler.normalized import ApplicationModel
+from tide.compiler.normalized import ApplicationModel, declares_default
 from tide.data import InMemoryRepository, QuerySpec
 from tide.development.generation import (
     ApplicationGenerationPlan,
@@ -521,8 +521,8 @@ def _field_document(
         document["cascade"] = list(field.cascade)
     if field.default is not None:
         document["default"] = to_jsonable_python(field.default)
-    if field.default_factory is not None:
-        document["default_factory"] = field.default_factory
+    if field.default_expression is not None:
+        document["default"] = {"expression": field.default_expression}
     if field.computed_expression is not None:
         document["computed"] = {
             "expression": field.computed_expression,
@@ -1317,8 +1317,7 @@ def _sample_entity_values(
         if (
             metadata.get("computed")
             or metadata.get("generated_by")
-            or metadata.get("default_factory")
-            or "default" in metadata
+            or declares_default(field)
         ):
             continue
         if metadata.get("readonly") or metadata.get("write", "normal") != "normal":

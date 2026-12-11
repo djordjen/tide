@@ -1030,16 +1030,7 @@ function ReferenceLookupDialog({
   )
 }
 
-function NestedCreate({
-  api,
-  form,
-  forms,
-  parentForm,
-  lookup,
-  parentDraft,
-  onCancel,
-  onSelected,
-}: {
+interface NestedCreateProps {
   api: TideApi
   form: TideFormPresentation
   forms: TidePresentationManifest["forms"]
@@ -1051,8 +1042,67 @@ function NestedCreate({
     record: TideRecord,
     values: Record<string, unknown>,
   ) => void
-}) {
-  const [draft, setDraft] = useState<TideFormDraft>(() => formDraft(form))
+}
+
+function NestedCreate(props: NestedCreateProps) {
+  // The record starts as the server says it does, asked once as the form
+  // opens; the form is drawn when the answer is in, so nothing typed is
+  // ever overwritten by it.
+  const starts = useQuery({
+    queryKey: ["new-record", props.form.entity, "picker"],
+    queryFn: ({ signal }) =>
+      props.api.newRecord(props.form.entity, undefined, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
+  })
+  if (starts.data) {
+    return <NestedCreateForm {...props} starts={starts.data} />
+  }
+  return (
+    <>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-5">
+        {starts.isError ? (
+          <p
+            role="alert"
+            className="rounded-xl border border-destructive/25 bg-destructive/8 px-4 py-3 text-sm text-destructive"
+          >
+            {starts.error instanceof TideApiError
+              ? starts.error.message
+              : "The new record could not be started."}
+          </p>
+        ) : (
+          <LoaderCircle
+            aria-label="Opening a new record"
+            className="animate-spin text-muted-foreground"
+          />
+        )}
+      </div>
+      <footer className="flex justify-end gap-2 border-t px-4 py-3">
+        <Button type="button" variant="outline" onClick={props.onCancel}>
+          Back
+        </Button>
+      </footer>
+    </>
+  )
+}
+
+function NestedCreateForm({
+  api,
+  form,
+  forms,
+  parentForm,
+  lookup,
+  parentDraft,
+  onCancel,
+  onSelected,
+  starts,
+}: NestedCreateProps & { starts: TideRecord }) {
+  const [draft, setDraft] = useState<TideFormDraft>(() =>
+    formDraft(form, starts),
+  )
   const [errors, setErrors] = useState<TideFormErrors>({})
   const [saveError, setSaveError] = useState<string | null>(null)
   const editableFields = new Set(

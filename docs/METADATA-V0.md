@@ -64,8 +64,9 @@ The v0.1 compiler checks:
 - the safe typed expression subset, relationship paths, parameters, expected
   result types, and computed field cycles;
 - action-only/system fields being read-only to adapters;
-- typed dynamic defaults (`default_factory: today` for date fields), mutually
-  exclusive with literal `default` values;
+- defaults: a constant, or `{expression: ...}` worked out when the record is
+  made -- it reads no field (`TIDE306`), alone may read `now()` (`TIDE302`)
+  and has the field's type (`TIDE307`);
 - decimal precision/scale consistency and edit-mask compatibility: numeric
   picture masks must match their field type and declared scale, while regular
   expression masks are limited to string fields (`TIDE243`);
@@ -322,7 +323,7 @@ An action's `transition` block has its own codes, described under
 |---|---|
 | `TIDE270` | the transition names a field that is not a declared `choice` |
 | `TIDE271` | a `from` or `to` state the field does not declare |
-| `TIDE272` | a state field that is not `write: action_only`, or has no `default` |
+| `TIDE272` | a state field that is not `write: action_only`, or whose `default` is not one of its states |
 | `TIDE273` | a guard written by hand that the transition already derives |
 | `TIDE274` | a declared state no transition reaches and that is not the initial one |
 | `TIDE275` | a stamp target that is missing, ordinarily writable, or the wrong type |

@@ -50,6 +50,12 @@ it("searches a metadata lookup and creates a related record with Save & Select",
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
       }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
+      }
       if (url.endsWith("/invoices/_query")) {
         return jsonResponse({
           records: [
@@ -192,6 +198,10 @@ it("searches a metadata lookup and creates a related record with Save & Select",
   expect(
     within(secondLookup).getByRole("heading", { name: "New Customer" }),
   ).toBeInTheDocument()
+  // It starts as the server says a new customer does.
+  expect(
+    await within(secondLookup).findByRole("checkbox", { name: "Active" }),
+  ).toBeChecked()
 
   await user.type(within(secondLookup).getByLabelText(/^Code/), "MORA")
   await user.type(
@@ -251,6 +261,12 @@ it("saves Invoice line drafts and Product Save & Select as one parent update", a
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/invoices/_query")) {
         return jsonResponse({
@@ -402,7 +418,7 @@ it("saves Invoice line drafts and Product Save & Select as one parent update", a
   await user.click(screen.getByRole("button", { name: "Apply Line" }))
 
   await user.click(screen.getByRole("button", { name: "Add Line" }))
-  expect(screen.getByText("2 draft rows")).toBeInTheDocument()
+  expect(await screen.findByText("2 draft rows")).toBeInTheDocument()
   await user.click(screen.getByRole("button", { name: "Remove Line" }))
   expect(screen.getByText("1 draft row")).toBeInTheDocument()
 
@@ -453,6 +469,12 @@ it("saves a dirty Invoice before posting it through the domain action", async ()
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/invoices/_query")) {
         return jsonResponse({
@@ -613,6 +635,12 @@ it("previews secured record and summary reports and downloads controlled exports
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/invoices/_query")) {
         const stored = invoice(1)
@@ -835,6 +863,12 @@ it("sends collected summary parameters with builds and exports", async () => {
           },
         })
       }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
+      }
       if (url.endsWith("/invoices/_query")) {
         const stored = invoice(1)
         return jsonResponse({
@@ -943,6 +977,12 @@ it("keeps a chosen lookup row selectable while the search catches up", async () 
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/invoices/_query")) {
         return jsonResponse({
@@ -1353,8 +1393,6 @@ const baseField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 const invoiceView = {
@@ -1619,8 +1657,6 @@ const customerForm = {
       label: "Active",
       field_type: "boolean",
       writable: true,
-      has_default: true,
-      default_value: true,
     },
   },
   sections: [
@@ -1674,8 +1710,6 @@ const productForm = {
       label: "Active",
       field_type: "boolean",
       writable: true,
-      has_default: true,
-      default_value: true,
     },
   },
   sections: [

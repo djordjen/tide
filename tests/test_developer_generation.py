@@ -499,7 +499,7 @@ def _invoicing_plan() -> ApplicationGenerationPlan:
                             "name": "invoice_date",
                             "type": "date",
                             "required": True,
-                            "default_factory": "today",
+                            "default_expression": "today()",
                         },
                         {
                             "name": "company",

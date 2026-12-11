@@ -450,6 +450,27 @@ export class TideApi {
   }
 
   /**
+   * What a new record -- or, naming one of its own collections, a new line
+   * of it -- starts with: its defaults, worked out by the server for this
+   * caller at the moment of asking. Nothing is stored by asking.
+   */
+  async newRecord(
+    entity: string,
+    collection?: string,
+    signal?: AbortSignal,
+  ): Promise<TideRecord> {
+    const answer = await this.request<{ values: TideRecord }>(
+      `${this.basePath}/_tide/new-record`,
+      {
+        method: "POST",
+        body: JSON.stringify(collection ? { entity, collection } : { entity }),
+      },
+      signal,
+    )
+    return answer.values
+  }
+
+  /**
    * This identity's stored arrangement of one browse view. Empty
    * columns mean no customization: the declared view applies.
    */

@@ -250,8 +250,6 @@ const nameField: TidePresentationFormField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 const form: TideFormPresentation = {

@@ -261,18 +261,7 @@ class RecordsService:
     ) -> RecordSession:
         entity = self.model.entity(entity_name)
         self.security.authorize_entity(entity, "create", context)
-        defaults: dict[str, Any] = {}
-        for field_name, field in entity.fields.items():
-            metadata = field.metadata
-            if metadata["type"] == "collection":
-                # A new record owns no rows yet; rows that will point at it
-                # are not part of it at all.
-                if field.target_entity and collection_is_owned(field):
-                    defaults[field_name] = []
-            elif metadata.get("default_factory") == "today":
-                defaults[field_name] = date.today()
-            elif "default" in metadata:
-                defaults[field_name] = deepcopy(metadata["default"])
+        defaults = self._new_row_values(entity, context)
         initial = deepcopy(defaults)
         initial.update(deepcopy(dict(values or {})))
         version_field = _version_field(entity)
@@ -284,6 +273,136 @@ class RecordsService:
             expected_version=initial.get(version_field) if version_field else None,
             is_new=True,
         )
+
+    def new_record_values(
+        self, entity_name: str, context: RequestContext
+    ) -> dict[str, Any]:
+        """What a create form opens with: the record's defaults, worked
+        out now for this caller, minus what the caller may not read."""
+
+        entity = self.model.entity(entity_name)
+        self.security.authorize_entity(entity, "create", context)
+        return self._readable_values(
+            entity, self._new_row_values(entity, context), context
+        )
+
+    def new_line_values(
+        self, entity_name: str, collection: str, context: RequestContext
+    ) -> dict[str, Any]:
+        """What a new line of one of a record's own collections starts with.
+
+        A line arrives through its owner -- the save of the record is what
+        adds it, and a line entity's own create grant decides nothing there
+        -- so the owner's grant to be made or changed is what is asked.
+        The owner reference itself is the save's to set.
+        """
+
+        entity = self.model.entity(entity_name)
+        field = entity.fields.get(collection)
+        if (
+            field is None
+            or field.metadata.get("type") != "collection"
+            or not field.target_entity
+            or not collection_is_owned(field)
+        ):
+            raise NotFoundError(f"{entity_name} owns no collection {collection!r}")
+        if not (
+            self.security.can_access_entity(entity, "create", context)
+            or self.security.can_access_entity(entity, "update", context)
+        ):
+            raise AuthorizationError(
+                f"{context.principal.identifier!r} may not add {collection} "
+                f"lines to {entity_name}"
+            )
+        target = self.model.entity(field.target_entity)
+        values = self._new_row_values(target, context)
+        values.pop(str(field.metadata.get("inverse")), None)
+        return self._readable_values(target, values, context)
+
+    def _new_row_values(
+        self, entity: NormalizedEntity, context: RequestContext
+    ) -> dict[str, Any]:
+        """The values a new row starts with -- XAF's AfterConstruction.
+
+        A constant as declared; an expression worked out now, for this
+        caller, which is all it may read: there is no record yet. A new
+        record owns no rows; rows that will point at it are not part of it.
+        """
+
+        moment = self._clock()
+        parameters = self.security.policy_parameters(context)
+        values: dict[str, Any] = {}
+        for field_name, field in entity.fields.items():
+            metadata = field.metadata
+            if metadata["type"] == "collection":
+                if field.target_entity and collection_is_owned(field):
+                    values[field_name] = []
+            elif "default_expression" in metadata:
+                values[field_name] = evaluate_expression(
+                    str(metadata["default_expression"]),
+                    {},
+                    parameters=parameters,
+                    globals_={"now": moment},
+                )
+            elif "default" in metadata:
+                values[field_name] = deepcopy(metadata["default"])
+        return values
+
+    def _readable_values(
+        self,
+        entity: NormalizedEntity,
+        values: Mapping[str, Any],
+        context: RequestContext,
+    ) -> dict[str, Any]:
+        return {
+            name: value
+            for name, value in values.items()
+            if self.security.can_read_field(entity.name, name, context)
+        }
+
+    def _fill_new_lines(
+        self,
+        entity: NormalizedEntity,
+        session: RecordSession,
+        values: dict[str, Any],
+        context: RequestContext,
+    ) -> None:
+        """Give a new line what it starts with where the caller left it out.
+
+        A line arrives inside its owner's save, not through a create, so
+        nothing else made it: a REST or MCP caller is told a defaulted line
+        field may be omitted, and the save used to refuse the omission. A
+        key that is there -- `null` included -- is the caller's answer.
+        Filled after the write checks, as a new record's own defaults are
+        in hand before them: a default is not something the caller wrote.
+        """
+
+        for field_name, field in entity.fields.items():
+            items = values.get(field_name)
+            if (
+                field.metadata.get("type") != "collection"
+                or not field.target_entity
+                or not collection_is_owned(field)
+                or not isinstance(items, list)
+            ):
+                continue
+            target = self.model.entity(field.target_entity)
+            key = _primary_key(target)
+            stored = {
+                item.get(key)
+                for item in (session.original.get(field_name) or ())
+                if isinstance(item, Mapping) and item.get(key) is not None
+            }
+            starts: dict[str, Any] | None = None
+            for index, item in enumerate(items):
+                if not isinstance(item, Mapping) or (
+                    item.get(key) is not None and item.get(key) in stored
+                ):
+                    continue
+                if starts is None:
+                    starts = self._new_row_values(target, context)
+                    starts.pop(str(field.metadata.get("inverse")), None)
+                items[index] = {**deepcopy(starts), **item}
 
     def begin_edit(self, entity_name: str, identity: Any, context: RequestContext) -> RecordSession:
         entity = self.model.entity(entity_name)
@@ -1834,6 +1953,7 @@ class RecordsService:
             entity, session, context, source, original
         )
         values = deepcopy(session.values)
+        self._fill_new_lines(entity, session, values, context)
         input_issues = [
             *self._coerce_values(entity.name, values),
             *self._collection_membership_issues(entity, session, values),

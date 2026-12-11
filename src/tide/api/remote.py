@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from tide.api.client import TideApiClient, TideApiClientError, TideApiContractError
@@ -13,7 +13,6 @@ from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedEntity,
     NormalizedField,
-    collection_is_owned,
 )
 from tide.data import FilterCondition, QuerySpec, SortField
 from tide.runtime import (
@@ -147,18 +146,9 @@ class RemoteRecordsService:
     ) -> RecordSession:
         entity = self.model.entity(entity_name)
         self._require(entity, "create", context)
-        defaults: dict[str, Any] = {}
-        for field_name, field in entity.fields.items():
-            metadata = field.metadata
-            if metadata["type"] == "collection":
-                # A new record owns no rows yet; rows that will point at
-                # it are not part of it at all.
-                if field.target_entity and collection_is_owned(field):
-                    defaults[field_name] = []
-            elif metadata.get("default_factory") == "today":
-                defaults[field_name] = date.today()
-            elif "default" in metadata:
-                defaults[field_name] = deepcopy(metadata["default"])
+        # Worked out where the web's are: the server's clock, the server's
+        # idea of who is asking.
+        defaults = self.client.new_record(entity_name)
         initial = deepcopy(defaults)
         initial.update(deepcopy(dict(values or {})))
         version = _version_field(entity)
@@ -170,6 +160,11 @@ class RemoteRecordsService:
             expected_version=initial.get(version.name) if version else None,
             is_new=True,
         )
+
+    def new_line_values(
+        self, entity_name: str, collection: str, _context: RequestContext
+    ) -> dict[str, Any]:
+        return self.client.new_record(entity_name, collection)
 
     def begin_edit(
         self,

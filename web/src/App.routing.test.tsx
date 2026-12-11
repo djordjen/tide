@@ -321,8 +321,6 @@ const presentation = {
           scale: null,
           minimum: null,
           maximum: null,
-          has_default: false,
-          default_value: null,
         },
       },
       sections: [

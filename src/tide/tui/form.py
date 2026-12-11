@@ -947,7 +947,11 @@ class RecordEditScreen(Screen[Any]):
         if pane is None or not self._pane_is_editable(pane):
             return
         try:
-            defaults = self.records.create(pane.entity.name, self.context).values
+            # Through the owner: the save of this record is what adds the
+            # line, so its grant decides, as it does for every other door.
+            defaults = self.records.new_line_values(
+                self.entity.name, pane.name, self.context
+            )
         except TideRuntimeError as error:
             self._show_error(error)
             return

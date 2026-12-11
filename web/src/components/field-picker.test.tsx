@@ -62,8 +62,6 @@ const status = {
   minimum: null,
   maximum: null,
   lookup: null,
-  has_default: false,
-  default_value: null,
 } as unknown as TidePresentationFormField
 
 const form = {

@@ -439,6 +439,39 @@ compile time and applied through `RecordsService`, including target-field read
 and draft-field write authorization. Copied values remain stored snapshots; an
 invoice line price does not change when the Product price changes later.
 
+## Defaults
+
+A field may say what a new record starts with. A constant is written bare;
+a value worked out when the record is made -- XAF's `AfterConstruction` --
+is an expression:
+
+```yaml
+kind:       {type: string, default: memo}
+written_at: {type: datetime, default: {expression: "now()"}}
+author:     {type: string, default: {expression: "$principal"}}
+due:        {type: date, default: {expression: "add_days(today(), 7)"}}
+```
+
+A default is worked out before there is a record, so it reads no field
+(`TIDE306`). It has the scalar functions, `today()`, the caller as
+`$principal` -- the identifier a row policy compares with -- and `now()`,
+which nothing but a default may read (`TIDE302`): a stored value or a rule
+that read the moment would answer differently each time it was asked about
+the same record. Its type is the field's (`TIDE307`), and a state field
+starts in one of its states, so its default is a constant (`TIDE272`).
+
+The server works it out, for the caller, when a record is made. A form asks
+`POST /_tide/new-record` as it opens, and again for each line it adds --
+through the line's owner, whose grant to be created or changed decides,
+because the owner's save is what adds a line. A REST or MCP caller gets the
+defaults of whatever it leaves out, on the record and on a new line alike; a
+key that is there, `null` included, is the caller's own answer. What anyone
+types wins: a default is where a record starts, not a rule over it -- a value
+kept in step with others is a [computed field](#computed-fields).
+
+`default_factory: today` was the earlier spelling of one of these; it is
+`default: {expression: "today()"}` now, and the old key is refused.
+
 ## Computed fields
 
 Computed fields are part of the domain model and use the shared expression

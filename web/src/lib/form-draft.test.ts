@@ -23,7 +23,15 @@ import {
 
 describe("metadata-driven form drafts", () => {
   it("applies defaults and preserves exact decimal payload text", () => {
-    const draft = formDraft(productForm)
+    // The manifest carries no defaults; the server's answer for a new
+    // record does, and is what a draft is made from.
+    expect(formDraft(productForm)).toEqual({
+      code: "",
+      unit_price: "",
+      name: "",
+      active: false,
+    })
+    const draft = formDraft(productForm, { active: true })
     expect(draft).toEqual({
       code: "",
       unit_price: "",
@@ -51,14 +59,24 @@ describe("metadata-driven form drafts", () => {
     })
   })
 
+  it("opens a new record with what the server says it starts with", () => {
+    expect(formDraft(productForm, { active: true })).toEqual({
+      code: "",
+      unit_price: "",
+      name: "",
+      active: true,
+    })
+  })
+
   it("seeds a duplicate draft without drowning defaults", () => {
     // A duplicate carries only what the original could offer; a field the
-    // seed does not mention keeps its declared default rather than being
-    // overwritten with nothing.
-    const seeded = seededFormDraft(productForm, {
-      code: "SUP",
-      unit_price: "240.00",
-    })
+    // seed does not mention keeps its default -- what the server said a new
+    // record starts with -- rather than being overwritten with nothing.
+    const seeded = seededFormDraft(
+      productForm,
+      { code: "SUP", unit_price: "240.00" },
+      { active: true },
+    )
     expect(seeded).toEqual({
       code: "SUP",
       unit_price: "240.00",
@@ -195,8 +213,6 @@ const productForm: TideFormPresentation = {
       name: "active",
       label: "Active",
       field_type: "boolean",
-      has_default: true,
-      default_value: true,
     }),
   },
   sections: [
@@ -214,10 +230,11 @@ const productForm: TideFormPresentation = {
 
 describe("collections the renderer knows nothing about", () => {
   it("numbers a new row through the field the manifest orders by", () => {
-    const draft = newCollectionDraft(shipmentStops, [
-      { position: "1" },
-      { position: "2" },
-    ])
+    const draft = newCollectionDraft(
+      shipmentStops,
+      [{ position: "1" }, { position: "2" }],
+      {},
+    )
 
     expect(draft.position).toBe("3")
   })
@@ -226,6 +243,7 @@ describe("collections the renderer knows nothing about", () => {
     const draft = newCollectionDraft(
       { ...shipmentStops, sequence_field: null },
       [{ position: "1" }],
+      {},
     )
 
     expect(draft.position).toBe("")
@@ -287,8 +305,6 @@ const invoiceLineForm: TideFormPresentation = {
       name: "taxable",
       label: "Taxable",
       field_type: "boolean",
-      has_default: true,
-      default_value: false,
     }),
   },
   sections: [
@@ -356,8 +372,6 @@ function field(
     scale: null,
     minimum: null,
     maximum: null,
-    has_default: false,
-    default_value: null,
     ...fieldOverrides,
   }
 }
@@ -412,8 +426,6 @@ const productField: TidePresentationFormField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 const descriptionField: TidePresentationFormField = {
@@ -437,8 +449,6 @@ const descriptionField: TidePresentationFormField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 const lineCollection: TidePresentationFormCollection = {

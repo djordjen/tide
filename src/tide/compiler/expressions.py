@@ -7,7 +7,7 @@ import operator
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Context, Decimal, InvalidOperation, ROUND_HALF_EVEN, localcontext
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -33,7 +33,20 @@ building, calendar arithmetic. Each has one meaning for the type check
 here, the evaluator below and the SQL translator, which must agree.
 """
 ALLOWED_FUNCTIONS = SCALAR_FUNCTIONS | frozenset(
-    {"round", "coalesce", "min", "max", "today", "length", "sum", "count", "average", "any", "all"}
+    {
+        "round",
+        "coalesce",
+        "min",
+        "max",
+        "today",
+        "now",
+        "length",
+        "sum",
+        "count",
+        "average",
+        "any",
+        "all",
+    }
 )
 _TEXT_PARTS = frozenset({"string", "integer", "null", "unknown"})
 _CALENDAR_VALUES = frozenset({"date", "datetime", "null", "unknown"})
@@ -41,7 +54,8 @@ _DATES = frozenset({"date", "null", "unknown"})
 ALLOWED_COMPARISONS = (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE)
 PARAMETER_PATTERN = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 POLICY_PARAMETERS: Mapping[str, str] = MappingProxyType({"principal": "string"})
-"""Values a row policy may name with ``$``, and the type each carries.
+"""Values a row policy, or a default, may name with ``$``, and the type each
+carries.
 
 One declaration so the compiler validates exactly what the security engine
 binds and what the SQL preflight can stand in for.
@@ -91,6 +105,10 @@ FILTERED_FOLD_ONLY_IN_LOOKUPS = (
     "any(collection, condition) is read in a lookup_filter only"
 )
 
+NOW_ONLY_IN_DEFAULTS = "now() is read in a default only"
+"""A stored value or a rule that read the moment would answer differently
+each time it was asked about the same record; a default is asked once."""
+
 
 def validate_expression(
     expression: str,
@@ -102,6 +120,7 @@ def validate_expression(
     expected_type: str | None = None,
     this_entity: EntitySource | None = None,
     allow_filtered_fold: bool = False,
+    default_context: bool = False,
 ) -> ExpressionResult:
     """Check an expression over ``entity`` and say what it reads.
 
@@ -109,7 +128,9 @@ def validate_expression(
     lookup filter, whose criterion is over the rows a picker offers and
     may read the record they are offered to. ``allow_filtered_fold``
     admits ``any(collection, condition)``, which only a lookup filter's
-    readers answer so far.
+    readers answer so far. ``default_context`` is a default's: worked
+    out before there is a record, it reads no field, and it alone may
+    ask for the moment with ``now()``.
     """
 
     tree, _, syntax_issue = _parse(expression)
@@ -129,6 +150,7 @@ def validate_expression(
         globals_=global_types,
         this_entity=this_entity,
         allow_filtered_fold=allow_filtered_fold,
+        default_context=default_context,
     )
     value_type = validator.visit(tree) or "unknown"
     if expected_type and not _compatible(value_type, expected_type):
@@ -276,6 +298,7 @@ class _ExpressionValidator(ast.NodeVisitor):
         globals_: Mapping[str, str],
         this_entity: EntitySource | None = None,
         allow_filtered_fold: bool = False,
+        default_context: bool = False,
     ) -> None:
         self.entity = entity
         self.entities = entities
@@ -283,6 +306,7 @@ class _ExpressionValidator(ast.NodeVisitor):
         self.globals = globals_
         self.this_entity = this_entity
         self.allow_filtered_fold = allow_filtered_fold
+        self.default_context = default_context
         self.dependencies: set[str] = set()
         self.this_paths: set[str] = set()
         self.issues: list[ExpressionIssue] = []
@@ -340,6 +364,8 @@ class _ExpressionValidator(ast.NodeVisitor):
         if field is None:
             self.issues.append(ExpressionIssue("TIDE303", f"unknown field {name!r}"))
             return "unknown"
+        if self.default_context:
+            return self._no_record(name)
         self.dependencies.add(name)
         return _field_type(field.type, field.target)
 
@@ -350,6 +376,8 @@ class _ExpressionValidator(ast.NodeVisitor):
             return "unknown"
         if parts[0] == THIS:
             return self._this_path(parts[1:])
+        if self.default_context:
+            return self._no_record(".".join(parts))
         current = self.entity
         through_collection = False
         final_type = "unknown"
@@ -374,6 +402,16 @@ class _ExpressionValidator(ast.NodeVisitor):
                 current = target
         self.dependencies.add(".".join(parts))
         return f"collection[{final_type}]" if through_collection else final_type
+
+    def _no_record(self, path: str) -> str:
+        self.issues.append(
+            ExpressionIssue(
+                "TIDE306",
+                "a default is worked out before the record exists: it reads "
+                f"no field, and {path!r} is one",
+            )
+        )
+        return "unknown"
 
     def _this_path(self, parts: tuple[str, ...]) -> str:
         """Type ``$this.<parts>``: one stored value of the record, or one
@@ -536,6 +574,10 @@ class _ExpressionValidator(ast.NodeVisitor):
             return self._scalar_call(name, node, argument_types)
         if name == "today":
             return "date"
+        if name == "now":
+            if not self.default_context:
+                self.issues.append(ExpressionIssue("TIDE302", NOW_ONLY_IN_DEFAULTS))
+            return "datetime"
         if name in {"count", "length"}:
             return "integer"
         if name in {"any", "all"}:
@@ -957,6 +999,8 @@ class _Evaluator(ast.NodeVisitor):
             return _scalar_value(name, arguments)
         if name == "today":
             return self.globals.get("today", date.today())
+        if name == "now":
+            return self.globals.get("now") or datetime.now(timezone.utc)
         if name == "coalesce":
             return next((value for value in arguments if value is not None), None)
         if name in {"length", "round"} and arguments[0] is None:

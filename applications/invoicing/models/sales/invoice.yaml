@@ -30,10 +30,11 @@ fields:
     generated_by: actions.allocate_invoice_number
     audit: values
 
+  # Worked out by the server when the invoice is made, as a form opens it.
   invoice_date:
     type: date
     required: true
-    default_factory: today
+    default: {expression: "today()"}
     format: local_date
     audit: values
 

@@ -302,8 +302,6 @@ const presentation = {
           scale: null,
           minimum: null,
           maximum: null,
-          has_default: false,
-          default_value: null,
         },
         total: {
           ...totalColumn,
@@ -319,8 +317,6 @@ const presentation = {
           scale: 2,
           minimum: null,
           maximum: null,
-          has_default: false,
-          default_value: null,
         },
       },
       sections: [

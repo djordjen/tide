@@ -14,6 +14,7 @@ from tide.compiler.normalized import (
     ApplicationModel,
     NormalizedEntity,
     NormalizedField,
+    declares_default,
     field_is_writable,
 )
 
@@ -136,8 +137,7 @@ def _writable_fields(
         required = (
             mode in {"create", "nested"}
             and bool(metadata.get("required"))
-            and "default" not in metadata
-            and "default_factory" not in metadata
+            and not declares_default(field)
             and not metadata.get("primary_key")
         )
         default: Any = ... if required else None

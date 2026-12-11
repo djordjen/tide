@@ -197,6 +197,13 @@ def deep_thaw(value: Any) -> Any:
     return value
 
 
+def declares_default(field: NormalizedField) -> bool:
+    """Whether a new row starts with a value for this field: a constant,
+    or an expression the server works out when the row is made."""
+
+    return "default" in field.metadata or "default_expression" in field.metadata
+
+
 def field_is_writable(field: NormalizedField, mode: str) -> bool:
     """Return whether metadata permits a field in this mutation input mode.
 

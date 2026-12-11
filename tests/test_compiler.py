@@ -57,8 +57,8 @@ def test_invoicing_fixture_compiles_to_immutable_model() -> None:
     assert model.entity("sales.Invoice").field("version").metadata["concurrency_token"]
     assert model.entity("sales.Invoice").field("status").metadata["write"] == "action_only"
     assert (
-        model.entity("sales.Invoice").field("invoice_date").metadata["default_factory"]
-        == "today"
+        model.entity("sales.Invoice").field("invoice_date").metadata["default_expression"]
+        == "today()"
     )
     product_reference = model.entity("sales.InvoiceLine").field("product")
     assert product_reference.metadata["lookup_view"] == "catalog.Product.lookup"
@@ -337,43 +337,6 @@ def test_action_permission_and_unrestricted_access_are_mutually_exclusive(
         compile_project(project)
 
     assert "TIDE227" in {diagnostic.code for diagnostic in caught.value.diagnostics}
-
-
-def test_today_default_factory_is_typed_and_exclusive(tmp_path: Path) -> None:
-    project = tmp_path / "invalid-default-factory"
-    models = project / "models"
-    models.mkdir(parents=True)
-    (project / "tide.yaml").write_text(
-        '\n'.join(
-            [
-                'schema_version: "0.1"',
-                'application: {name: Invalid Defaults, version: 0.1.0}',
-                'model: {paths: [models]}',
-            ]
-        ),
-        encoding="utf-8",
-    )
-    (models / "entity.yaml").write_text(
-        '\n'.join(
-            [
-                'entity: demo.Thing',
-                'fields:',
-                '  id: {type: integer, primary_key: true}',
-                '  name: {type: string, default_factory: today}',
-                '  occurred_on:',
-                '    type: date',
-                '    default: "2026-07-15"',
-                '    default_factory: today',
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(CompilationFailed) as caught:
-        compile_project(project)
-
-    codes = {diagnostic.code for diagnostic in caught.value.diagnostics}
-    assert {"TIDE217", "TIDE218"} <= codes
 
 
 def test_lookup_editor_and_selection_assignments_are_validated(tmp_path: Path) -> None:

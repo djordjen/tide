@@ -8,7 +8,7 @@ import {
 import { TideDisplayValue } from "@/components/tide-display-value"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import type { TideApi } from "@/lib/api"
+import { TideApiError, type TideApi } from "@/lib/api"
 import type {
   TidePresentationFormCollection,
   TidePresentationManifest,
@@ -26,6 +26,9 @@ import { sectionCaptionClass } from "./form-field"
 
 interface EditableCollectionProps {
   api: TideApi
+  /** The entity whose record holds these lines: a line is asked for
+   * through it, since its save is what adds the line. */
+  ownerEntity: string
   section: TidePresentationFormCollection
   forms: TidePresentationManifest["forms"]
   views?: TidePresentationManifest["views"]
@@ -41,6 +44,7 @@ interface EditableCollectionProps {
 
 export function EditableCollection({
   api,
+  ownerEntity,
   section,
   forms,
   views,
@@ -66,6 +70,8 @@ export function EditableCollection({
   const [selectedIndex, setSelectedIndex] = useState<number | null>(
     rows.length > 0 ? 0 : null,
   )
+  const [adding, setAdding] = useState(false)
+  const [addError, setAddError] = useState<string | null>(null)
   const editableFields = useMemo(
     () =>
       new Set(
@@ -140,11 +146,26 @@ export function EditableCollection({
     onErrorsChange(nextErrors)
   }
 
-  function addLine() {
-    const next = [...rows, newCollectionDraft(section, rows)]
-    onRowsChange(next)
-    onErrorsChange([...errors, {}])
-    setSelectedIndex(next.length - 1)
+  async function addLine() {
+    // What a line starts with is asked for when it is added, so a default
+    // that reads the moment reads this one.
+    setAdding(true)
+    setAddError(null)
+    try {
+      const starts = await api.newRecord(ownerEntity, section.name)
+      const next = [...rows, newCollectionDraft(section, rows, starts)]
+      onRowsChange(next)
+      onErrorsChange([...errors, {}])
+      setSelectedIndex(next.length - 1)
+    } catch (error) {
+      setAddError(
+        error instanceof TideApiError
+          ? error.message
+          : `The new ${section.record_label.toLowerCase()} could not be started.`,
+      )
+    } finally {
+      setAdding(false)
+    }
   }
 
   function applyLine() {
@@ -189,6 +210,11 @@ export function EditableCollection({
         <h2 className={sectionCaptionClass}>{section.label}</h2>
       ) : null}
       <div className="p-3">
+      {addError ? (
+        <p role="alert" className="mb-3 text-sm text-destructive">
+          {addError}
+        </p>
+      ) : null}
       {/* The toolbar belongs above the rows it acts on, the way the
           reference application places it. Below the table it sat under an
           editor card whose height changes with every row selected, so the
@@ -201,8 +227,8 @@ export function EditableCollection({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={disabled}
-                onClick={addLine}
+                disabled={disabled || adding}
+                onClick={() => void addLine()}
               >
                 <CirclePlus />
                 Add {section.record_label}

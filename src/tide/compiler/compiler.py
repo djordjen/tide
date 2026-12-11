@@ -41,6 +41,7 @@ from tide.model.source import (
     SUMMARIZABLE_FIELD_TYPES,
     ActionSource,
     ComputedSource,
+    DefaultExpressionSource,
     EntitySource,
     FieldSource,
     FilterSource,
@@ -244,8 +245,14 @@ def compile_project(project: str | Path = ".") -> ApplicationModel:
                 metadata=immutable_mapping(
                     {
                         **field.model_dump(
-                            mode="python", by_alias=True, exclude_none=True
+                            mode="python",
+                            by_alias=True,
+                            exclude_none=True,
+                            exclude=_EXPRESSION_DEFAULT
+                            if isinstance(field.default, DefaultExpressionSource)
+                            else None,
                         ),
+                        **_default_metadata(field),
                         **_queryable_metadata(entity, field_name, shapes),
                         **_lookup_this_metadata(field.lookup_filter),
                     }
@@ -903,12 +910,12 @@ def _sound_state_fields(
                 ("fields", field_name, "write"),
             )
             usable = False
-        if field.default is None:
+        if field.default is None or isinstance(field.default, DefaultExpressionSource):
             _add(
                 diagnostics,
                 "TIDE272",
                 f"state field {field_name!r} must declare a default, which is the "
-                "state a new record starts in",
+                "state a new record starts in: one of its states, not an expression",
                 document,
                 ("fields", field_name, "default"),
             )
@@ -1184,7 +1191,6 @@ def _validate_file_fields(
             ("values", bool(field.values)),
             ("target", field.target is not None),
             ("default", field.default is not None),
-            ("default_factory", field.default_factory is not None),
             ("server_default", field.server_default is not None),
             ("edit_mask", field.edit_mask is not None),
             # A remote file's value is derived for it, and an author who
@@ -1674,21 +1680,19 @@ def _validate_entities(
                     document,
                     (*field_path, "concurrency_token"),
                 )
-            if field.default_factory == "today" and field.type != "date":
-                _add(
-                    diagnostics,
-                    "TIDE217",
-                    "the today default factory requires a date field",
+            if isinstance(field.default, DefaultExpressionSource):
+                # Worked out when the record is made: there is no record to
+                # read yet, and the moment and the caller are what it has.
+                _validate_expression_at(
+                    field.default.expression,
+                    entity,
+                    entities,
                     document,
-                    (*field_path, "default_factory"),
-                )
-            if field.default_factory is not None and field.default is not None:
-                _add(
+                    (*field_path, "default", "expression"),
                     diagnostics,
-                    "TIDE218",
-                    "fields cannot declare both default and default_factory",
-                    document,
-                    (*field_path, "default_factory"),
+                    parameters=dict(POLICY_PARAMETERS),
+                    expected_type=field.type,
+                    default_context=True,
                 )
             if field.stored_as is not None and field.type != "time":
                 # A duration is seconds everywhere and says nothing; every
@@ -3784,6 +3788,7 @@ def _validate_expression_at(
     expected_type: str | None = None,
     this_entity: EntitySource | None = None,
     allow_filtered_fold: bool = False,
+    default_context: bool = False,
 ) -> ExpressionResult:
     result = validate_expression(
         expression,
@@ -3794,10 +3799,26 @@ def _validate_expression_at(
         expected_type=expected_type,
         this_entity=this_entity,
         allow_filtered_fold=allow_filtered_fold,
+        default_context=default_context,
     )
     for issue in result.issues:
         _add(diagnostics, issue.code, issue.message, document, path)
     return result
+
+
+_EXPRESSION_DEFAULT = frozenset({"default"})
+
+
+def _default_metadata(field: FieldSource) -> dict[str, Any]:
+    """A worked-out default as its own key, so `default` stays a constant.
+
+    Every reader of `default` takes it as the value a record starts with;
+    one that met an expression's mapping there would hand the mapping out.
+    """
+
+    if isinstance(field.default, DefaultExpressionSource):
+        return {"default_expression": field.default.expression}
+    return {}
 
 
 def _validate_record_rule(

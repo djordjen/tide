@@ -41,6 +41,11 @@ export function isEditableForm(form: TideFormPresentation): boolean {
   )
 }
 
+/**
+ * A form's draft of a record. A new record's comes from what the server
+ * says it starts with (`TideApi.newRecord`), passed as the record: how a
+ * record starts is the server's to work out, not the form's.
+ */
 export function formDraft(
   form: TideFormPresentation,
   record?: TideRecord,
@@ -48,14 +53,7 @@ export function formDraft(
   return Object.fromEntries(
     Object.values(form.fields).map((field) => [
       field.name,
-      draftValue(
-        field,
-        record
-          ? record[field.name]
-          : field.has_default
-            ? field.default_value
-            : null,
-      ),
+      draftValue(field, record ? record[field.name] : null),
     ]),
   )
 }
@@ -66,8 +64,9 @@ export function formDraft(
 export function seededFormDraft(
   form: TideFormPresentation,
   seed: TideRecord,
+  starts: TideRecord,
 ): TideFormDraft {
-  const base = formDraft(form)
+  const base = formDraft(form, starts)
   const fromSeed = formDraft(form, seed)
   for (const name of Object.keys(seed)) {
     if (name in base) {
@@ -276,15 +275,17 @@ function draftMetadata(source: TideRecord): Partial<TideRecord> {
   return { _tide: rest }
 }
 
+/** A new line: what the server says it starts with, numbered after the rest. */
 export function newCollectionDraft(
   collection: TidePresentationFormCollection,
   records: TideRecord[],
+  starts: TideRecord,
 ): TideRecord {
   const form = collectionEditorForm(collection)
   if (!form) {
     return {}
   }
-  const draft = formDraft(form)
+  const draft = formDraft(form, starts)
   const sequence = collection.sequence_field
   const field = sequence ? form.fields[sequence] : undefined
   if (sequence && field?.field_type === "integer") {

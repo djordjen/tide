@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { cleanup, render, screen } from "@testing-library/react"
-import { afterEach, describe, expect, it } from "vitest"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { EditableCollection } from "@/components/editable-collection"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -85,21 +86,80 @@ describe("a collection widget that knows no application", () => {
     renderCollection([{ id: 2, position: "2" }])
     expect(screen.getByLabelText("Position")).toBeDefined()
   })
+
+  it("starts a new row as the server says, asked through its owner", async () => {
+    // A line arrives with its owner's save, so the owner is who is asked;
+    // the server works out what the line starts with at that moment.
+    const newRecord = vi.fn().mockResolvedValue({ position: 7 })
+    const onRowsChange = vi.fn()
+    renderCollection([{ id: 1, position: "1" }], {
+      api: { newRecord } as unknown as TideApi,
+      onRowsChange,
+      section: { ...stops, sequence_field: null },
+    })
+
+    await userEvent.click(screen.getByRole("button", { name: "Add Stop" }))
+
+    expect(newRecord).toHaveBeenCalledWith("logistics.Shipment", "stops")
+    await waitFor(() => expect(onRowsChange).toHaveBeenCalled())
+    const rows = onRowsChange.mock.calls[0]?.[0] as Array<Record<string, unknown>>
+    expect(rows.at(-1)).toEqual({ position: "7" })
+    expect(rows).toHaveLength(2)
+  })
+
+  it("numbers a new row after the rest where the manifest orders by a field", async () => {
+    const newRecord = vi.fn().mockResolvedValue({ position: 7 })
+    const onRowsChange = vi.fn()
+    renderCollection([{ id: 1, position: "1" }], {
+      api: { newRecord } as unknown as TideApi,
+      onRowsChange,
+    })
+
+    await userEvent.click(screen.getByRole("button", { name: "Add Stop" }))
+
+    await waitFor(() => expect(onRowsChange).toHaveBeenCalled())
+    const rows = onRowsChange.mock.calls[0]?.[0] as Array<Record<string, unknown>>
+    expect(rows.at(-1)).toEqual({ position: "2" })
+  })
+
+  it("says so when a new row cannot be started", async () => {
+    const newRecord = vi.fn().mockRejectedValue(new Error("offline"))
+    const onRowsChange = vi.fn()
+    renderCollection([], {
+      api: { newRecord } as unknown as TideApi,
+      onRowsChange,
+    })
+
+    await userEvent.click(screen.getByRole("button", { name: "Add Stop" }))
+
+    expect(
+      (await screen.findByRole("alert")).textContent,
+    ).toBe("The new stop could not be started.")
+    expect(onRowsChange).not.toHaveBeenCalled()
+  })
 })
 
-function renderCollection(rows: Array<Record<string, unknown>>) {
+function renderCollection(
+  rows: Array<Record<string, unknown>>,
+  options: {
+    api?: TideApi
+    onRowsChange?: (rows: Array<Record<string, unknown>>) => void
+    section?: TidePresentationFormCollection
+  } = {},
+) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <EditableCollection
-          api={{} as TideApi}
-          section={stops}
+          api={options.api ?? ({} as TideApi)}
+          ownerEntity="logistics.Shipment"
+          section={options.section ?? stops}
           forms={{}}
           rows={rows}
           errors={rows.map(() => ({}))}
           editable
           disabled={false}
-          onRowsChange={() => {}}
+          onRowsChange={options.onRowsChange ?? (() => {})}
           onErrorsChange={() => {}}
         />
       </TooltipProvider>
@@ -128,8 +188,6 @@ const positionField: TidePresentationFormField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 const stops: TidePresentationFormCollection = {

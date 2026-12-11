@@ -9,9 +9,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from decimal import Decimal
 import re
-from typing import Any, Literal, Union, get_args
+from typing import Annotated, Any, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+    field_validator,
+    model_validator,
+)
 
 
 class SourceModel(BaseModel):
@@ -205,6 +212,36 @@ class EditMaskSource(SourceModel):
     regex: str = Field(min_length=1)
 
 
+class DefaultExpressionSource(SourceModel):
+    """A value a new record starts with that is worked out, not written.
+
+    The mapping is only ever this: a constant default is written bare, and
+    no field type stores a mapping, so `default: {expression: ...}` cannot
+    be mistaken for one -- nor can a misspelled key be quietly kept as one.
+    """
+
+    expression: str = Field(min_length=1)
+
+
+_DEFAULT_JSON_SCHEMA: dict[str, Any] = {
+    "title": "Default",
+    "description": (
+        "The value a new record starts with: a constant, or "
+        "{expression: ...} worked out when the record is made."
+    ),
+    "anyOf": [
+        {
+            "type": "object",
+            "properties": {"expression": {"type": "string", "minLength": 1}},
+            "required": ["expression"],
+            "additionalProperties": False,
+        },
+        {"not": {"type": "object"}},
+    ],
+    "default": None,
+}
+
+
 class ValueLabelSource(SourceModel):
     """One stored code and the text that stands for it.
 
@@ -237,8 +274,7 @@ class FieldSource(SourceModel):
     scale: int | None = None
     minimum: Decimal | None = None
     maximum: Decimal | None = None
-    default: Any = None
-    default_factory: Literal["today"] | None = None
+    default: Annotated[Any, WithJsonSchema(_DEFAULT_JSON_SCHEMA)] = None
     server_default: Any = None
     format: str | None = None
     edit_mask: str | EditMaskSource | None = None
@@ -300,6 +336,13 @@ class FieldSource(SourceModel):
                 )
         if len(set(value)) != len(value):
             raise ValueError("accept entries must not be repeated")
+        return value
+
+    @field_validator("default", mode="before")
+    @classmethod
+    def default_expression_shape(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return DefaultExpressionSource.model_validate(value)
         return value
 
     @field_validator("values", mode="before")

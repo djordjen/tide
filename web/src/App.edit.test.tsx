@@ -46,6 +46,12 @@ it("creates and updates a flat metadata form through the secured API", async () 
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
       }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
+      }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({ records: [stored], next_cursor: null })
       }
@@ -108,7 +114,10 @@ it("creates and updates a flat metadata form through the secured API", async () 
   expect(
     await screen.findByRole("heading", { name: "New Product" }),
   ).toBeInTheDocument()
-  expect(screen.getByRole("checkbox", { name: "Active" })).toBeChecked()
+  // The fields are drawn once the server has said how the record starts.
+  expect(
+    await screen.findByRole("checkbox", { name: "Active" }),
+  ).toBeChecked()
 
   await user.click(screen.getByRole("button", { name: "Save" }))
   expect(await screen.findByText("Code is required.")).toBeInTheDocument()
@@ -201,6 +210,12 @@ it("reviews a stale draft and rebases explicit choices onto the fresh ETag", asy
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({ records: [stored], next_cursor: null })
@@ -324,6 +339,12 @@ it("will not discard an unsaved edit to a keystroke", async () => {
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
       }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
+      }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({
           records: [product(1, "P00001", "Support", "10.00")],
@@ -382,6 +403,7 @@ it("hands back a fresh form after Save and New, and leaves after Save", async ()
   // field. Plain `Save` still ends the run at the grid.
   const created: Array<Record<string, unknown>> = []
   let rows = [product(1, "P00001", "Support", "10.00")]
+  let asked = 0
 
   vi.stubGlobal(
     "fetch",
@@ -401,6 +423,10 @@ it("hands back a fresh form after Save and New, and leaves after Save", async ()
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        asked += 1
+        return jsonResponse({ values: { active: true } })
       }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({ records: rows, next_cursor: null })
@@ -440,9 +466,13 @@ it("hands back a fresh form after Save and New, and leaves after Save", async ()
   const code = screen.getByLabelText(/^Code/)
   expect(code).toHaveValue("")
   expect(screen.getByLabelText(/^Name/)).toHaveValue("")
-  // A fresh draft, defaults and all -- not a cleared copy of what was saved.
-  expect(screen.getByRole("checkbox", { name: "Active" })).toBeChecked()
+  // A fresh draft, defaults and all -- not a cleared copy of what was saved,
+  // and asked for again, so a default that reads the moment reads this one.
+  await waitFor(() =>
+    expect(screen.getByRole("checkbox", { name: "Active" })).toBeChecked(),
+  )
   await waitFor(() => expect(code).toHaveFocus())
+  expect(asked).toBe(2)
 
   await user.type(code, "P00003")
   await user.type(screen.getByLabelText(/^Unit Price/), "5.00")
@@ -480,6 +510,12 @@ it("offers Save and New only where there is a next record to start", async () =>
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({
@@ -540,6 +576,12 @@ it("weighs a warning-only refusal and saves anyway with the acknowledgement", as
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({ records: [stored], next_cursor: null })
@@ -622,6 +664,12 @@ it("keeps info notices beside the created notice on save-and-new", async () => {
       }
       if (url.endsWith("/_tide/presentation")) {
         return jsonResponse(presentation)
+      }
+      if (url.endsWith("/_tide/new-record")) {
+        // What a new record starts with is the server's to say; a new
+        // line here declares nothing of its own.
+        const asked = JSON.parse(String(init?.body)) as { collection?: string }
+        return jsonResponse({ values: asked.collection ? {} : { active: true } })
       }
       if (url.endsWith("/products/_query")) {
         return jsonResponse({ records: [], next_cursor: null })
@@ -802,8 +850,6 @@ const baseField = {
   scale: null,
   minimum: null,
   maximum: null,
-  has_default: false,
-  default_value: null,
 }
 
 const presentation = {
@@ -864,8 +910,6 @@ const presentation = {
           name: "active",
           label: "Active",
           field_type: "boolean",
-          has_default: true,
-          default_value: true,
         },
       },
       sections: [

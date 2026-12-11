@@ -115,7 +115,7 @@
           "name": "invoice_date",
           "type": "date",
           "required": true,
-          "default_factory": "today"
+          "default_expression": "today()"
         },
         {
           "name": "company",
