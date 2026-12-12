@@ -734,6 +734,40 @@ record and over a selection alike. With a required parameter it is asked in
 the same dialog; without one the dialog asks only the question. REST and
 MCP callers are their own confirmation.
 
+## An action that writes other records
+
+A handler changes its own record in place. One that also has to write
+others -- XAF's `ObjectSpace.CreateObject` inside an action -- takes a fourth
+argument, `records`:
+
+```python
+actions.register(
+    "actions.draft_invoice",
+    lambda record, context, payload, records: records.create(
+        "sales.Invoice", {"customer": record["id"]}
+    ),
+)
+```
+
+`records.create(entity, values)` and `records.update(entity, identity,
+changes)` are each the person's own save: their permissions on that entity,
+its locks and read-only fields, its defaults, generated values, validations
+and audit, exactly as if they had made the record by hand. A warning the
+person acknowledged for the action is acknowledged here too, by rule id, and
+the info notices the writes raise ride the action's outcome.
+`records.get(entity, identity)` reads another record as the person may.
+
+The row's own commit and every write its handler made share one unit of
+work: they land together or not at all. A refused write, a handler that
+raises after writing, or a stale record of its own rolls the whole row
+back -- records and trail alike. Over a selection that is per row: a row
+that fails takes its own writes with it and costs its siblings nothing.
+
+The writer does not touch the action's own record (the handler changes that
+in place; a second save of it would race the action's), and it does not
+attach files. A three-argument handler keeps the path it always had, with no
+unit of work around it.
+
 An entity may declare `appearance:` rules — what a record means on sight,
 before anyone opens it:
 

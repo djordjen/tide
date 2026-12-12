@@ -197,7 +197,9 @@ REST, and MCP.
 CRUD commands and domain operations share a first-class action model. An
 action can define visibility, enabled state, whether it is also offered over a
 selection of rows (`selection: multiple`, run per row and answered per row),
-permissions, a confirmation question (`confirm:`), input schema, handler, audit
+permissions, a confirmation question (`confirm:`), input schema, handler (which
+may also write other records as the person, in one unit of work with the
+action's own commit), audit
 behavior, and presentations such as buttons, menu entries, shortcuts, REST
 routes, and MCP tools.
 

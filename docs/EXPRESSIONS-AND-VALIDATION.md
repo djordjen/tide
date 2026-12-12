@@ -633,6 +633,8 @@ A sequence only ever climbs. A write that is abandoned after claiming a value
 leaves a gap -- a number nobody used -- which is the accepted trade for not
 holding a lock across an unrelated write. Sequences are not gap-free, and a
 jurisdiction that requires gap-free numbering needs a different mechanism.
+(On SQLite a claim made inside a unit of work joins it instead -- the unit
+already holds the only write lock SQLite has -- and rolls back with it.)
 
 Sequences start at 1 and know nothing about rows already in the table, so an
 application adopting one over existing data has to raise its floor first --

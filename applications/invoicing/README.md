@@ -29,7 +29,10 @@ It demonstrates:
   posting behavior;
 - metadata-driven create/edit forms and inline InvoiceLine editing;
 - secured Save/Cancel/Post behavior with validation, action audit, immutable
-  posted records, and stale-version feedback.
+  posted records, and stale-version feedback;
+- a customer **Draft invoice** action whose handler writes another record: it
+  opens a draft invoice for each selected customer as the person running it,
+  in one unit of work with the customer's own commit.
 
 Validate it from the repository root:
 

@@ -299,3 +299,39 @@ def test_a_write_callback_still_runs_inside_the_scope(repository: Any) -> None:
 
     assert [code for _connection, code in seen] == ["SECOND"]
     assert codes(repository) == []
+
+
+def test_a_sequence_claimed_inside_a_scope_does_not_end_it_early(
+    repository: Any,
+) -> None:
+    """A create inside a scope may need a number. On SQLite the claim can
+    only be made on the scope's own connection: a second one would wait on
+    the very transaction it serves (a file) or commit it early (memory)."""
+
+    with pytest.raises(RuntimeError):
+        with repository.transaction() as unit:
+            write(unit, 1, "SEQ")
+            assert unit.next_sequence_value("probe") >= 1
+            raise RuntimeError("stop")
+
+    assert codes(repository) == []
+
+
+def test_a_sequence_claim_inside_a_sqlite_file_scope_does_not_wait(
+    tmp_path: Path,
+) -> None:
+    store = SQLAlchemyRepository(
+        compile_project(INVOICING),
+        f"sqlite+pysqlite:///{(tmp_path / 'scope.db').as_posix()}",
+    )
+    store.create_schema()
+    try:
+        with store.transaction() as unit:
+            write(unit, 1, "SEQ")
+            first = unit.next_sequence_value("probe")
+            assert unit.next_sequence_value("probe") == first + 1
+        assert codes(store) == ["SEQ"]
+        # The claim committed with the scope, so the next one goes on.
+        assert store.next_sequence_value("probe") == first + 2
+    finally:
+        store.dispose()

@@ -1414,3 +1414,45 @@ test("posts a selection at once, and a draft without lines answers by name", asy
     page.getByRole("row", { name: new RegExp(refused!) }),
   ).toContainText("Draft")
 })
+
+test("drafts an invoice for a customer through the customer's own action", async ({
+  page,
+}) => {
+  const code = unique("E2ED")
+  await signIn(page)
+  await page.getByRole("button", { name: "Customers" }).click()
+
+  // A customer of this journey's own, so the invoice it drafts is the only
+  // one the customer has.
+  await page.getByRole("button", { name: "New" }).click()
+  await page.getByRole("textbox", { name: "Code" }).fill(code)
+  await page.getByRole("textbox", { name: "Name" }).fill(`${code} Holdings`)
+  await page.getByRole("button", { name: "Save", exact: true }).click()
+  await expect(
+    page.getByRole("button", { name: "Save", exact: true }),
+  ).toHaveCount(0)
+
+  await page.getByRole("textbox", { name: /^Search/ }).fill(code)
+  const row = page.getByRole("row", { name: new RegExp(code) })
+  await row.getByRole("checkbox", { name: /^Select row/ }).check()
+  await expect(page.getByText("1 selected")).toBeVisible()
+
+  // The action writes another record: the handler opens the invoice as the
+  // person, with the invoice's own defaults, number and rules.
+  await page.getByRole("button", { name: "Draft invoice…" }).click()
+  const dialog = page.getByRole("dialog", { name: /^Draft invoice/ })
+  await dialog
+    .getByRole("button", { name: "Draft invoice 1", exact: true })
+    .click()
+  await expect(
+    dialog.getByText("Draft invoice ran on 1 of 1 record."),
+  ).toBeVisible()
+  await dialog.getByRole("button", { name: "Close", exact: true }).click()
+
+  await row.getByText(code, { exact: true }).click()
+  await page.getByRole("button", { name: "Open" }).click()
+  const panel = page.getByRole("tabpanel", { name: "Invoices" })
+  const drafted = panel.getByRole("row", { name: /INV-\d{4}-\d{4}/ })
+  await expect(drafted).toHaveCount(1)
+  await expect(drafted).toContainText("Draft")
+})

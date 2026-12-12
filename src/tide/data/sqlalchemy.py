@@ -1055,26 +1055,36 @@ class SQLAlchemyRepository:
         The increment and the read happen in one transaction, so the row lock
         the update takes is what serialises concurrent callers: each leaves
         with a different number. Committing immediately -- rather than holding
-        the claim until the caller's own write lands -- means an abandoned
+        with the claim until the caller's own write lands -- means an abandoned
         write leaves a gap. That is the accepted trade: a gap is a number
         nobody used, while a shared lock held across an unrelated write would
         serialise every create in the application.
+
+        Except on SQLite inside a unit of work, where the claim joins the
+        unit. SQLite admits one writer at a time, so a second connection
+        would wait on the very transaction it serves -- and on an in-memory
+        database, which shares one connection, its commit would end that
+        transaction early. There the claim lands or rolls back with the unit
+        (no gap), and holding it costs nothing: the unit already holds the
+        only write lock there is.
         """
 
         table = self._sequence_table
+        scope = self._active_scope() if self.engine.dialect.name == "sqlite" else None
         for _ in range(2):
+            if scope is not None:
+                claimed = self._increment_sequence(scope.connection, name)
+                if claimed is not None:
+                    return claimed
+                try:
+                    scope.connection.execute(insert(table).values(name=name, value=1))
+                    return 1
+                except IntegrityError:
+                    continue
             with self.engine.begin() as connection:
-                claimed = connection.execute(
-                    update(table)
-                    .where(table.c.name == name)
-                    .values(value=table.c.value + 1)
-                )
-                if claimed.rowcount:
-                    return int(
-                        connection.execute(
-                            select(table.c.value).where(table.c.name == name)
-                        ).scalar_one()
-                    )
+                claimed = self._increment_sequence(connection, name)
+                if claimed is not None:
+                    return claimed
             try:
                 with self.engine.begin() as connection:
                     connection.execute(insert(table).values(name=name, value=1))
@@ -1083,6 +1093,21 @@ class SQLAlchemyRepository:
                 # Another caller created the row first; take the update path.
                 continue
         raise WriteIntegrityError("tide_sequence")
+
+    def _increment_sequence(self, connection: Connection, name: str) -> int | None:
+        """Raise a sequence by one and read it back; None when it has no row."""
+
+        table = self._sequence_table
+        claimed = connection.execute(
+            update(table).where(table.c.name == name).values(value=table.c.value + 1)
+        )
+        if not claimed.rowcount:
+            return None
+        return int(
+            connection.execute(
+                select(table.c.value).where(table.c.name == name)
+            ).scalar_one()
+        )
 
     def reserve_sequence_value(self, name: str, value: int) -> int:
         """Raise this sequence's floor to ``value``, never lower it.

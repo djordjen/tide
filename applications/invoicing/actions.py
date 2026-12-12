@@ -6,7 +6,7 @@ mutable mapping makes its transaction-independent business behavior testable now
 
 from __future__ import annotations
 
-from collections.abc import MutableMapping
+from collections.abc import Mapping, MutableMapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -70,6 +70,20 @@ def number_invoice_lines(invoice: MutableMapping[str, Any]) -> None:
     for number, (_, line) in enumerate(ordered, start=1):
         if line.get("line_number") != number:
             line["line_number"] = number
+
+
+def draft_invoice(customer: Mapping[str, Any], records: Any) -> dict[str, Any]:
+    """Open a draft invoice for a customer, as the person running the action.
+
+    `records` saves as that person: the invoice's defaults fill the date
+    and currency, its generator allocates the number, and a person who
+    may not write invoices is refused before anything lands.
+    """
+
+    created: dict[str, Any] = records.create(
+        "sales.Invoice", {"customer": customer["id"]}
+    )
+    return created
 
 
 def void_invoice(

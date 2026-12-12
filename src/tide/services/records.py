@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from contextlib import contextmanager
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from enum import StrEnum
 import re
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 from uuid import UUID, uuid4
 
 from tide.compiler.expressions import (
@@ -66,6 +67,7 @@ from tide.display import display_fields, record_display
 from tide.labels import declared_values
 from tide.runtime.context import RequestContext
 from tide.runtime.errors import (
+    ActionWriteError,
     AuthorizationError,
     ConcurrencyError,
     ImmutableFieldError,
@@ -278,6 +280,39 @@ class RecordsService:
         self._save_hooks: dict[str, SaveHook] = {}
         self._validations: dict[str, ValidationHandler] = {}
         self.attachments = attachments
+        # Set only on the copy `unit_of_work` hands out: the trail events
+        # that cannot join the unit's transaction wait here for it to commit.
+        self._unit_trail: list[RecordAuditEvent] | None = None
+
+    @contextmanager
+    def unit_of_work(self) -> Iterator[RecordsService]:
+        """Several saves that land together or not at all.
+
+        Yields this service bound to one repository unit of work: every
+        read and save made through what it yields joins the unit, and the
+        unit commits only if the block ends cleanly. The trail follows the
+        records it describes -- an event that can join the unit's
+        transaction is written in it; one that cannot (the process-local
+        trail legacy mode keeps, or the in-memory adapter, which has no
+        transaction to hand over) waits for the unit to commit and is
+        dropped with it when it does not. A save inside a unit attaches no
+        files: the file store is a second store a unit cannot hold.
+
+        Inside a unit already, this joins it, as the repository's own scope
+        does: an operation built from smaller ones is still one commit.
+        """
+
+        if self._unit_trail is not None:
+            yield self
+            return
+        trail: list[RecordAuditEvent] = []
+        with self.repository.transaction() as unit:
+            bound = copy(self)
+            bound.repository = unit
+            bound._unit_trail = trail
+            yield bound
+        for event in trail:
+            self.audit_store.record_audit(event)
 
     def register_generator(self, reference: str, generator: Generator) -> None:
         self._generators[reference] = generator
@@ -2311,6 +2346,19 @@ class RecordsService:
         session.ensure_active()
         entity = self.model.entity(session.entity)
         operation = "create" if session.is_new else "update"
+        if self._unit_trail is not None:
+            # The file store is a second store a unit cannot hold: a claim
+            # or a release made inside it would outlive a rollback.
+            touched = [
+                name
+                for name in file_fields(entity)
+                if session.values.get(name) != session.original.get(name)
+            ]
+            if touched:
+                raise ActionWriteError(
+                    f"{entity.name} cannot change its files "
+                    f"({', '.join(touched)}) inside a unit of work"
+                )
         if source is MutationSource.ACTION:
             self.security.authorize_entity(entity, "read", context)
         else:
@@ -2497,21 +2545,22 @@ class RecordsService:
         changes = _audit_changes(self.model, entity, operation, before, after)
         if not changes:
             return
-        self.audit_store.record_audit(
-            RecordAuditEvent(
-                event_id=self._event_id_factory(),
-                entity=entity.name,
-                operation=operation,
-                identity=deepcopy(identity),
-                principal=context.principal.identifier,
-                channel=str(context.channel),
-                correlation_id=context.correlation_id,
-                occurred_at=self._now(),
-                source=str(source),
-                changes=changes,
-            ),
-            connection=connection,
+        event = RecordAuditEvent(
+            event_id=self._event_id_factory(),
+            entity=entity.name,
+            operation=operation,
+            identity=deepcopy(identity),
+            principal=context.principal.identifier,
+            channel=str(context.channel),
+            correlation_id=context.correlation_id,
+            occurred_at=self._now(),
+            source=str(source),
+            changes=changes,
         )
+        if self._unit_trail is not None and not self.audit_store.enlists(connection):
+            self._unit_trail.append(event)
+            return
+        self.audit_store.record_audit(event, connection=connection)
 
     def _now(self) -> datetime:
         value = self._clock()

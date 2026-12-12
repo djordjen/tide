@@ -402,6 +402,11 @@ class SQLAlchemyActionExecutionStore:
         except (TypeError, ValueError) as error:
             raise ActionStoreError("stored action audit is invalid") from error
 
+    def enlists(self, connection: Any) -> bool:
+        """A connection of this store's own engine; never another database's."""
+
+        return connection is not None and connection.engine is self.engine
+
     def record_audit(
         self, event: RecordAuditEvent, *, connection: Any = None
     ) -> None:
@@ -431,7 +436,7 @@ class SQLAlchemyActionExecutionStore:
         }
         statement = insert(self.record_audit_table).values(**values)
         try:
-            if connection is not None and connection.engine is self.engine:
+            if self.enlists(connection):
                 connection.execute(statement)
                 return
             with self.engine.begin() as owned:

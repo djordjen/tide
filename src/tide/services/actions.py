@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import inspect
 from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from tide.runtime.context import RequestContext
 from tide.runtime.errors import (
     ActionDisabled,
     ActionSelectionError,
+    ActionWriteError,
     ActionStoreError,
     ConcurrencyError,
     IdempotencyConflict,
@@ -41,7 +43,99 @@ from tide.services.records import (
     RecordsService,
 )
 
-ActionHandler = Callable[[dict[str, Any], RequestContext, Mapping[str, Any]], Any]
+ActionHandler = Callable[..., Any]
+"""``handler(record, context, payload)``, or with a fourth argument, ``records``.
+
+A handler that takes the fourth is handed an `ActionRecords`: it may then
+write other records, and runs inside a unit of work its row's own commit
+closes. One that takes three keeps the path every handler had before.
+"""
+
+
+class ActionRecords:
+    """What a handler is handed to read and write OTHER records (ruled "W1 A").
+
+    Every write is the person's own save -- their permissions, the target's
+    locks, validations and warning gate, its generated values and its trail
+    -- made inside the unit of work the row's own commit closes, so the row
+    and everything its handler wrote land together or not at all. Warnings
+    the person acknowledged for the action are acknowledged here too, by
+    rule id; the info notices the writes raise ride the action's outcome.
+
+    The action's own record is not reachable through here: the handler
+    changes that in place, as handlers always have, and a second save of it
+    would race the one the action makes. Files are a person's to attach:
+    no save inside the unit changes one (`RecordsService.commit` says so).
+    """
+
+    def __init__(
+        self,
+        records: RecordsService,
+        context: RequestContext,
+        acknowledged_warnings: frozenset[str],
+        own: tuple[str, Any],
+    ) -> None:
+        self._records = records
+        self._context = context
+        self._acknowledged = acknowledged_warnings
+        self._own = own
+        self.notices: list[ValidationIssue] = []
+
+    def get(self, entity: str, identity: Any) -> dict[str, Any]:
+        """Another record, as the person may read it."""
+
+        return self._records.get(entity, identity, self._context)
+
+    def create(self, entity: str, values: Mapping[str, Any]) -> dict[str, Any]:
+        """Create a record as the person would, and answer it as stored."""
+
+        return self._save(self._records.create(entity, self._context, values))
+
+    def update(
+        self, entity: str, identity: Any, changes: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Change another record as the person would, and answer it as stored."""
+
+        own_entity, own_identity = self._own
+        if entity == own_entity and str(identity) == str(own_identity):
+            raise ActionWriteError(
+                "an action's handler changes its own record in place, "
+                "not through records"
+            )
+        session = self._records.begin_edit(entity, identity, self._context)
+        for field_name, value in changes.items():
+            session.set(field_name, value)
+        return self._save(session)
+
+    def _save(self, session: Any) -> dict[str, Any]:
+        stored = self._records.commit(
+            session,
+            self._context,
+            acknowledged_warnings=self._acknowledged,
+        )
+        self.notices.extend(session.notices)
+        return stored
+
+
+def _takes_records(handler: Callable[..., Any]) -> bool:
+    """Whether a handler asks for the writer: four named positional parameters.
+
+    Counted rather than tried, so a handler is never called twice; a bare
+    ``*args`` does not count, because a wrapper passing its arguments on to
+    a three-argument handler would then be handed one too many.
+    """
+
+    try:
+        parameters = inspect.signature(handler).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    positional = [
+        parameter
+        for parameter in parameters
+        if parameter.kind
+        in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,9 +230,14 @@ class ActionService:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._event_id_factory = event_id_factory or (lambda: str(uuid4()))
         self._handlers: dict[str, ActionHandler] = {}
+        self._writing: set[str] = set()
 
     def register(self, reference: str, handler: ActionHandler) -> None:
         self._handlers[reference] = handler
+        if _takes_records(handler):
+            self._writing.add(reference)
+        else:
+            self._writing.discard(reference)
 
     @property
     def registered_handlers(self) -> frozenset[str]:
@@ -274,7 +373,25 @@ class ActionService:
                         outcome = AuditOutcome.REPLAYED
                         replayed = True
 
-                if not replayed:
+                if not replayed and reference in self._writing:
+                    # The row's own commit closes the unit its handler's
+                    # writes joined: all of it lands, or none of it does.
+                    with self.records.unit_of_work() as unit:
+                        writer = ActionRecords(
+                            unit,
+                            context,
+                            acknowledged_warnings,
+                            (entity_name, session.identity),
+                        )
+                        handler(session.values, context, payload, writer)
+                        result = unit.commit(
+                            session,
+                            context,
+                            source=MutationSource.ACTION,
+                            acknowledged_warnings=acknowledged_warnings,
+                        )
+                    notices = tuple(writer.notices) + session.notices
+                elif not replayed:
                     handler(session.values, context, payload)
                     result = self.records.commit(
                         session,
@@ -283,6 +400,7 @@ class ActionService:
                         acknowledged_warnings=acknowledged_warnings,
                     )
                     notices = session.notices
+                if not replayed:
                     if claimed is not None:
                         self.execution_store.complete_idempotency(
                             claimed.key,

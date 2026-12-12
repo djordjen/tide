@@ -112,6 +112,16 @@ class MassAssignmentError(ValueError):
     """
 
 
+class ActionWriteError(ValueError):
+    """A write an action's handler asked for that the writer will not make.
+
+    The writer saves OTHER records as the person, and nothing else: the
+    action's own record is the handler's to change in place, and files are
+    attached by a person, not by a handler. Like the declaration-level
+    errors beside it, this is the handler's mistake, not the person's.
+    """
+
+
 class ActionSelectionError(ValueError):
     """A request to run an action over a selection that the declaration refuses.
 

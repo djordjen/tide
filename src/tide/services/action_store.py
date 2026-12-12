@@ -180,6 +180,15 @@ class ActionExecutionStore(Protocol):
         self, event: RecordAuditEvent, *, connection: Any = None
     ) -> None: ...
 
+    def enlists(self, connection: Any) -> bool:
+        """Whether an event written with ``connection`` joins its transaction.
+
+        True only where the store writes to the database that connection
+        belongs to; an event that cannot join is written on its own, so a
+        caller holding a transaction open must keep it until that commits.
+        """
+        ...
+
     def record_audit_events(
         self,
         *,
@@ -310,6 +319,10 @@ class InMemoryActionExecutionStore:
                 matching.reverse()
             events = matching if limit is None else matching[:limit]
             return tuple(_copy_audit(event) for event in events)
+
+    def enlists(self, connection: Any) -> bool:
+        del connection  # nothing here to enlist in
+        return False
 
     def record_audit(
         self, event: RecordAuditEvent, *, connection: Any = None

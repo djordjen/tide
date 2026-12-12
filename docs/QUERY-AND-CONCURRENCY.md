@@ -152,6 +152,17 @@ from accidentally committing through its original repository instead of the
 unit it was given. The in-memory adapter serializes scopes around its snapshot
 and provides the same observable commit/rollback contract.
 
+`RecordsService.unit_of_work()` lifts the scope to whole saves: it yields the
+records service bound to one unit, so several saves -- an action's own commit
+and the records its handler writes -- land together. The audit trail follows
+the records it describes: an event that can join the unit's transaction (the
+managed trail, same database) is written in it; one that cannot (the
+process-local trail of legacy mode, or the in-memory adapter) waits for the
+unit to commit and is dropped with it. A save inside a unit attaches no
+files, since the file store is a second store a unit cannot hold. A sequence
+claimed inside a unit commits on its own as everywhere else, except on
+SQLite, whose single writer is the unit itself: there the claim joins it.
+
 ## Mutation preconditions
 
 When an entity has a concurrency token, generated REST responses expose that

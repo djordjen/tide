@@ -1,5 +1,6 @@
 from tide.services.actions import (
     ActionOutcome,
+    ActionRecords,
     ActionRowOutcome,
     ActionSelectionResult,
     ActionService,
@@ -50,6 +51,7 @@ __all__ = [
     "SaveHook",
     "ValidationHandler",
     "ActionOutcome",
+    "ActionRecords",
     "ActionRowOutcome",
     "ActionSelectionResult",
     "ActionService",

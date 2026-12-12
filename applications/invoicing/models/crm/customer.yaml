@@ -40,3 +40,16 @@ fields:
     type: collection
     target: sales.Invoice
     inverse: customer
+
+actions:
+  draft_invoice:
+    label: Draft invoice
+    # Writes another record: the handler opens a draft invoice for the
+    # customer as the person running it -- the invoice's own permission,
+    # defaults, number and rules all apply, and the invoice lands or not
+    # with the action. Hence the invoice's permission, not a customer one.
+    permission: sales.invoice.write
+    execute: actions.draft_invoice
+    # Over a selection too: each selected customer gets its own draft.
+    selection: multiple
+    expose: {rest: true}

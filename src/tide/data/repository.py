@@ -510,7 +510,9 @@ class Repository(Protocol):
 
         Sequence allocation deliberately stays outside any scope it is called
         from -- see `next_sequence_value`, which commits its claim immediately
-        so that an abandoned write leaves a gap rather than a held lock.
+        so that an abandoned write leaves a gap rather than a held lock. The
+        one exception is SQLite, whose single writer is the scope itself: there
+        the claim joins the scope and lands or rolls back with it.
         """
         ...
 

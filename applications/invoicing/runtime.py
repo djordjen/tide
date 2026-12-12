@@ -32,6 +32,14 @@ def configure_runtime(records: RecordsService, actions: ActionService) -> None:
         ),
     )
     actions.register(
+        "actions.draft_invoice",
+        # Four arguments: the fourth, `records`, lets a handler write other
+        # records, in one unit of work with the customer's own commit.
+        lambda record, _context, _payload, records: invoicing_actions.draft_invoice(
+            record, records
+        ),
+    )
+    actions.register(
         "actions.void_invoice",
         lambda record, context, payload: invoicing_actions.void_invoice(
             record,
